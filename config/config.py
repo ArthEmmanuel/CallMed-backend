@@ -38,6 +38,8 @@ def load_config():
         "DEBUG": os.getenv("FLASK_DEBUG", "false").lower() in {"1", "true", "yes"},
         "CORS_ORIGINS": origins,
         "SECRET_KEY": os.getenv("SECRET_KEY"),
+        "DEMO_LOGIN_ENABLED": os.getenv("DEMO_LOGIN_ENABLED", "false").lower()
+        in {"1", "true", "yes"},
         "TOKEN_MAX_AGE_SECONDS": token_max_age,
         "DATABASE_PROJECT_PATH": os.getenv("DATABASE_PROJECT_PATH"),
         "MONGO_URI": os.getenv("MONGO_URI"),

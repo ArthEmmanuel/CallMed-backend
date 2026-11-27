@@ -2,7 +2,7 @@
 
 API REST da CallMed, construída com Python e Flask. Este repositório contém
 as rotas HTTP, autenticação, validações e regras de negócio. Em produção, a
-API conecta diretamente ao MongoDB Atlas por variáveis seguras no Render; o
+API conecta diretamente ao MongoDB Atlas por variáveis seguras no Railway; o
 projeto separado `CallMed-Banco-de-dados` é opcional e serve apenas à
 configuração local legada.
 
@@ -21,7 +21,7 @@ configuração local legada.
 - [Autenticação e autorização](#autenticação-e-autorização)
 - [Rotas da API](#rotas-da-api)
 - [Exemplos de uso](#exemplos-de-uso)
-- [Publicação em produção](#publicação-em-produção-netlify-render-e-mongodb-atlas)
+- [Publicação em produção](#publicação-em-produção-netlify-railway-e-mongodb-atlas)
 - [Segurança e publicação no GitHub](#segurança-e-publicação-no-github)
 - [Testes](#testes)
 - [Resolução de problemas](#resolução-de-problemas)
@@ -33,24 +33,17 @@ configuração local legada.
 - Para desenvolvimento local, Python, o backend e uma instância MongoDB
   acessível. O projeto `CallMed-Banco-de-dados` ao lado do backend é opcional
   quando `MONGO_URI` está configurada diretamente.
-- Para produção, contas nos serviços Netlify, Render e MongoDB Atlas; a
-  publicação e os endereços públicos ainda precisam ser criados.
+- Para produção, contas nos serviços Netlify, Railway e MongoDB Atlas.
 
 ## Tutorial rápido
 
-Para testar os três acessos da tela de login, use o servidor local de
-demonstração `run_demo.py`. Ele carrega os fixtures do backend em memória,
-descarta alterações ao reiniciar e escuta apenas em `127.0.0.1`. Para dados
-persistentes, configure o MongoDB e execute `app.py`; as contas de demonstração
-não são criadas no banco de produção.
-
-O `render.yaml` também define um serviço Render separado, `callmed-demo`, para
-os botões públicos de demonstração. Esse serviço exige `CALLMED_DEMO_SANDBOX=1`,
-usa somente fixtures em memória e recusa iniciar se `MONGO_URI` estiver
-configurada. As alterações feitas nele não persistem e não alcançam o serviço
-principal nem o MongoDB de produção. Configure `VITE_DEMO_API_URL` no Netlify
-somente se o domínio do sandbox criado pelo Render for diferente do padrão
-`https://callmed-demo.onrender.com/api`.
+Para testar os três acessos localmente, use `run_demo.py`; ele carrega fixtures
+em memória e descarta alterações ao reiniciar. No serviço principal, os botões
+de exemplo autenticam contas já existentes no MongoDB. Ative
+`DEMO_LOGIN_ENABLED=true` somente quando o banco contiver dados fictícios e
+confirme que as três contas de exemplo com senha `123456` estão cadastradas.
+Elas não são criadas automaticamente. Alterações, inclusive as do
+administrador, ficam persistidas no banco.
 
 ### Windows (PowerShell)
 
@@ -464,13 +457,11 @@ curl -X POST "http://127.0.0.1:5000/api/agendamentos" \
 Os IDs, data, horário e relações devem corresponder a registros existentes e
 às permissões do usuário autenticado.
 
-## Publicação em produção: Netlify, Render e MongoDB Atlas
+## Publicação em produção: Netlify, Railway e MongoDB Atlas
 
-O plano é publicar o frontend React do repositório `Callmed-react` no Netlify,
-a API Python no Render e usar MongoDB Atlas como banco gerenciado. **Esses serviços e endereços ainda
-não foram criados**; portanto, domínios e URLs nesta seção são valores a
-substituir durante a configuração, não endereços publicados. O arquivo
-`render.yaml` prepara o backend do Render como Blueprint.
+O frontend React é publicado no Netlify, a API Flask no Railway e os dados
+ficam no MongoDB Atlas. Configure os endereços HTTPS e credenciais nos painéis
+dos serviços; não grave segredos no repositório.
 
 ### 1. Criar o cluster MongoDB Atlas
 
@@ -481,43 +472,26 @@ substituir durante a configuração, não endereços publicados. O arquivo
    publique nem envie em mensagens. Se a senha tiver caracteres especiais,
    codifique-os conforme instruído pelo Atlas.
 
-### 2. Publicar o frontend no Netlify
+### 2. Publicar a API no Railway
 
-1. Publique o repositório `Callmed-react` no GitHub e crie um site Netlify
-   conectado a esse repositório. `netlify.toml` configura `npm run build`,
-   publicação da pasta `dist` e fallback para rotas do React.
-2. Use a URL HTTPS pública do site Netlify (por exemplo,
-   `https://calmede.netlify.app`) e confira o domínio efetivamente exibido no
-   painel caso tenha um domínio personalizado.
+1. Publique `CallMed-backend` no GitHub e crie um serviço Railway conectado
+   ao repositório. Configure `MONGO_URI`, `DB_NAME=callmed`, uma `SECRET_KEY`
+   forte e `CORS_ORIGINS` com a origem HTTPS do Netlify.
+2. Para ativar os três logins de exemplo na mesma base, configure
+   `DEMO_LOGIN_ENABLED=true` no serviço principal e redeploy. Antes, confirme
+   que as contas de exemplo existem no MongoDB; a aplicação não as semeia.
+   Cada login de exemplo usa senha `123456` e pode modificar dados da base.
+3. Use a URL HTTPS gerada pelo Railway para `/api/health` e para o frontend.
 
-### 3. Publicar a API no Render
+### 3. Publicar o frontend no Netlify
 
-1. Publique `CallMed-backend` no GitHub e crie um Blueprint no Render usando
-   o `render.yaml`. Não publique arquivos `.env` nem credenciais.
-2. No Blueprint, configure `MONGO_URI` com a URI privada do Atlas.
-   `CORS_ORIGINS` permite `https://calmede.netlify.app` por padrão; altere para
-   a origem HTTPS efetivamente usada se o domínio do site for diferente, sem
-   caminho e sem barra final. O serviço `callmed-demo` usa a mesma origem e não
-   recebe `MONGO_URI`.
-3. O Blueprint gera `SECRET_KEY`, define `DB_NAME=callmed`, desativa o debug,
-   instala as dependências e inicia Gunicorn na porta do Render. Não configure
-   `DATABASE_PROJECT_PATH`: o projeto de dados separado não é necessário em
-   produção.
-4. Após criar o serviço, abra **Connect → Outbound** no painel do Render.
-   Copie os IPs/CIDRs de saída mostrados para a região do serviço e permita-os
-   na **Network Access** do Atlas. Os CIDRs do Render podem ser compartilhados
-   com outros serviços; confirme a política de rede exigida pelo projeto. Se
-   mudar a região do Render, confira e atualize a allowlist. Não mantenha
-   `0.0.0.0/0` como regra permanente.
-5. Anote as URLs HTTPS públicas do backend e do serviço `callmed-demo`.
-   Configure `VITE_API_URL=https://<URL-DO-RENDER>/api` no Netlify; o valor
-   padrão é `https://callmed-backend.onrender.com/api`. O sandbox usa
-   `https://callmed-demo.onrender.com/api` por padrão; defina
-   `VITE_DEMO_API_URL` somente se o domínio atribuído for diferente. Nunca
-   aponte `VITE_DEMO_API_URL` para a API principal.
-6. Teste `/api/health` na URL pública. Depois, teste cadastro, login, busca de
-   médicos e agendamento pela página do Netlify para confirmar também a conexão
-   ao Atlas.
+1. Conecte `Callmed-react` ao Netlify. `netlify.toml` configura
+   `npm run build`, publicação de `dist` e fallback das rotas React.
+2. Configure `VITE_API_URL=https://<URL-DO-RAILWAY>/api` e publique. A mesma
+   URL atende o login normal e os botões de demonstração.
+3. Teste `/api/health`, os três botões de exemplo, cadastro e login normal
+   pelo site publicado. Se trocar o domínio do Netlify, atualize também
+   `CORS_ORIGINS` no Railway.
 
 Os domínios e segredos do Atlas são configurados nos painéis dos provedores,
 não no repositório. O endpoint `/api/health` confirma que o processo da API
@@ -526,7 +500,7 @@ MongoDB e a configuração de CORS do domínio Netlify.
 
 Os segredos devem ser configurados no painel do provedor que executa a API.
 GitHub Actions Secrets não se tornam automaticamente variáveis de ambiente do
-Render e não devem ser impressos nos logs.
+Railway e não devem ser impressos nos logs.
 
 O modo de produção abre a conexão usando `MONGO_URI` e `DB_NAME`, portanto
 funciona mesmo quando somente o repositório do backend é implantado. Se
@@ -565,8 +539,8 @@ se nenhum dos dois meios de conexão estiver configurado.
 O frontend React está em `Callmed-react`. Ele usa `VITE_API_URL` para localizar
 a API, envia o token Bearer nas rotas protegidas e oferece cadastro/login de
 pacientes e médicos, matchmaking por especialidade/sintomas, verificação de
-disponibilidade e agendamento. Configure a URL real do Render como variável de
-build no Netlify.
+disponibilidade e agendamento. Configure a URL HTTPS do Railway como variável
+de build no Netlify.
 
 ## Testes
 
@@ -593,8 +567,8 @@ rotas, autenticação ou repository.
 | Sintoma | O que verificar |
 | --- | --- |
 | `SECRET_KEY não definida` | Configure `SECRET_KEY` no `.env` local ou no ambiente do host e reinicie o processo. |
-| O frontend Netlify chama `localhost` | Configure `VITE_API_URL` nas variáveis de ambiente do Netlify com a URL HTTPS pública do Render, terminada em `/api`, e publique um novo deploy. |
-| Erro de CORS vindo do Netlify | Configure `CORS_ORIGINS` no Render com a origem HTTPS exata do site Netlify, sem caminho nem barra final, e redeploy/reinicie a API. |
+| O frontend Netlify chama `localhost` | Configure `VITE_API_URL` nas variáveis de ambiente do Netlify com a URL HTTPS pública do Railway, terminada em `/api`, e publique um novo deploy. |
+| Erro de CORS vindo do Netlify | Configure `CORS_ORIGINS` no Railway com a origem HTTPS exata do site Netlify, sem caminho nem barra final, e redeploy/reinicie a API. |
 | Não foi possível localizar `database.py` | Para produção, configure `MONGO_URI` no ambiente do host; para o modo legado, confirme `DATABASE_PROJECT_PATH` ou disponibilize o projeto de dados ao lado do backend. |
 | `MONGO_URI não definida` | Configure-a no ambiente do host ou no `.env` local. Nunca a coloque no código. |
 | Falha ao conectar ao MongoDB | Verifique URI, usuário/senha do banco, `DB_NAME`, regras de rede/allowlist do Atlas e acesso de saída do host. Erros TLS/SSL durante o handshake ocorrem antes da autenticação do app; confirme o cluster/URI e conectividade TLS com o Atlas. |

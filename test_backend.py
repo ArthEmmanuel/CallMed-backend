@@ -192,6 +192,7 @@ class BackendTests(unittest.TestCase):
             config_overrides={
                 "SECRET_KEY": "test-secret-key-for-callmed",
                 "TOKEN_MAX_AGE_SECONDS": 3600,
+                "DEMO_LOGIN_ENABLED": False,
             },
         )
         self.client = self.app.test_client()
@@ -295,6 +296,31 @@ class BackendTests(unittest.TestCase):
     def test_public_api_does_not_expose_demo_login_route(self):
         response = self.client.post("/api/demo-login/admin")
         self.assertEqual(response.status_code, 404)
+
+    def test_main_api_demo_login_is_opt_in_and_authenticates_all_example_profiles(self):
+        with patch.dict(os.environ, {"DEMO_LOGIN_ENABLED": "true"}, clear=False):
+            app = create_app(
+                repository=InMemoryRepository(),
+                config_overrides={
+                    "SECRET_KEY": "test-secret-key-for-callmed",
+                    "CORS_ORIGINS": ["https://calmede.netlify.app"],
+                },
+            )
+
+        client = app.test_client()
+        expected = {
+            "admin": "admin@AgendaMed.com",
+            "doctor": "altemar@clinica.com",
+            "patient": "sabrina@AgendaMed.com",
+        }
+        for role, email in expected.items():
+            with self.subTest(role=role):
+                response = client.post(f"/api/demo-login/{role}")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.get_json()["usuario"]["email"], email)
+                self.assertTrue(response.get_json()["token"])
+
+        self.assertEqual(client.post("/api/demo-login/unknown").status_code, 404)
 
     def test_login_success(self):
         resp = self.client.post('/api/login', json={

@@ -1,27 +1,13 @@
 import os
 
-from flask import jsonify
-
 from app import create_app
+from routes.demo_login_routes import create_demo_login_blueprint
 from test_backend import InMemoryRepository
-from services.errors import ServiceError
-
-
-DEMO_LOGIN_CREDENTIALS = {
-    "admin": ("admin@AgendaMed.com", "123456"),
-    "doctor": ("altemar@clinica.com", "123456"),
-    "patient": ("sabrina@AgendaMed.com", "123456"),
-}
 
 
 def add_demo_login_route(app):
-    @app.post("/api/demo-login/<role>")
-    def demo_login(role):
-        credentials = DEMO_LOGIN_CREDENTIALS.get(role)
-        if credentials is None:
-            raise ServiceError("Perfil de demonstração inválido", 404)
-        return jsonify(app.extensions["auth_service"].login(*credentials))
-
+    if "demo_login" not in app.blueprints:
+        app.register_blueprint(create_demo_login_blueprint())
     return app
 
 
@@ -42,6 +28,7 @@ def create_demo_app():
             "DEBUG": False,
             "DATABASE_PROJECT_PATH": None,
             "MONGO_URI": None,
+            "DEMO_LOGIN_ENABLED": False,
         },
     )
 

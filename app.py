@@ -14,6 +14,7 @@ from routes import (
     create_triage_blueprint,
     create_user_blueprint,
 )
+from routes.demo_login_routes import create_demo_login_blueprint
 from services import (
     AppointmentService,
     AuthService,
@@ -76,6 +77,8 @@ def create_app(config_overrides=None, repository=None):
     app.register_blueprint(create_appointment_blueprint(controller))
     app.register_blueprint(create_recommendation_blueprint(controller))
     app.register_blueprint(create_triage_blueprint(triage_controller))
+    if app.config["DEMO_LOGIN_ENABLED"]:
+        app.register_blueprint(create_demo_login_blueprint())
 
     @app.errorhandler(ServiceError)
     def handle_service_error(error):
