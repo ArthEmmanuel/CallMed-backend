@@ -29,6 +29,7 @@ configuração local legada.
 ## Requisitos
 
 - Python 3.10 ou superior instalado.
+- Node.js 20 ou superior e npm para executar o frontend React.
 - Para desenvolvimento local, Python, o backend e uma instância MongoDB
   acessível. O projeto `CallMed-Banco-de-dados` ao lado do backend é opcional
   quando `MONGO_URI` está configurada diretamente.
@@ -37,13 +38,11 @@ configuração local legada.
 
 ## Tutorial rápido
 
-Para executar localmente, tenha o backend e o frontend disponíveis. O módulo
-`CallMed-Banco-de-dados` pode ser usado para carregar a conexão existente;
-como alternativa, configure `MONGO_URI` e `DB_NAME` no ambiente do backend.
-Crie `.env` a partir do exemplo e defina uma `SECRET_KEY` própria.
-Gere uma chave com `py -c "import secrets; print(secrets.token_hex(32))"` no
-Windows ou `python3 -c "import secrets; print(secrets.token_hex(32))"` no
-Linux. Não compartilhe nem publique os arquivos `.env`.
+Para testar os três acessos da tela de login, use o servidor local de
+demonstração `run_demo.py`. Ele carrega os fixtures do backend em memória,
+descarta alterações ao reiniciar e escuta apenas em `127.0.0.1`. Para dados
+persistentes, configure o MongoDB e execute `app.py`; as contas de demonstração
+não são criadas no banco de produção.
 
 ### Windows (PowerShell)
 
@@ -52,19 +51,24 @@ Na primeira execução, abra um terminal na pasta `CallMed-backend`:
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Edite `.env` para configurar a `SECRET_KEY`. Depois, inicie o backend:
+Inicie o backend local de demonstração:
 
 ```powershell
-.\.venv\Scripts\python.exe app.py
+.\.venv\Scripts\python.exe run_demo.py
 ```
 
-Para iniciar o frontend, abra um **segundo terminal** na pasta `CallMed`:
+Para conectar um MongoDB persistente em vez dos dados de demonstração, crie
+`.env` com `SECRET_KEY`, `MONGO_URI` e `DB_NAME` e execute `app.py`.
+
+Para iniciar o frontend React, abra um **segundo terminal** na pasta `Callmed-react`:
 
 ```powershell
-..\CallMed-backend\.venv\Scripts\python.exe -m http.server 5500 --bind 127.0.0.1
+Set-Location ..\Callmed-react
+npm install
+Copy-Item .env.example .env
+npm run dev
 ```
 
 ### Linux
@@ -74,25 +78,27 @@ Na primeira execução, abra um terminal na pasta `CallMed-backend`:
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-cp -n .env.example .env
 ```
 
-Edite `.env` para configurar a `SECRET_KEY`. Depois, inicie o backend:
+Inicie o backend local de demonstração:
 
 ```bash
-.venv/bin/python app.py
+.venv/bin/python run_demo.py
 ```
 
-Para iniciar o frontend, abra um **segundo terminal** na pasta `CallMed`:
+Para conectar um MongoDB persistente em vez dos dados de demonstração, crie
+`.env` com `SECRET_KEY`, `MONGO_URI` e `DB_NAME` e execute `app.py`.
+
+Para iniciar o frontend React, abra um **segundo terminal** na pasta `Callmed-react`:
 
 ```bash
-../CallMed-backend/.venv/bin/python -m http.server 5500 --bind 127.0.0.1
+npm install
+test -f .env || cp .env.example .env
+npm run dev
 ```
 
-Abra `http://127.0.0.1:5500/login.html`. Mantenha os dois terminais abertos
-enquanto usa o sistema e pressione `Ctrl+C` em cada um para encerrar. Na
-próxima execução, pule a criação do ambiente e a instalação das dependências:
-inicie apenas o backend e, em outro terminal, o frontend.
+Abra `http://localhost:5173`. Mantenha os dois terminais abertos enquanto usa
+o sistema e pressione `Ctrl+C` em cada um para encerrar.
 
 ## Instalação e execução local
 
@@ -118,7 +124,9 @@ publique o `.env`.
 ### 2. Instale as dependências e inicie a API
 
 Execute os comandos a partir da pasta `CallMed-backend`. O ambiente virtual
-isola as dependências do projeto e não precisa ser ativado.
+isola as dependências do projeto e não precisa ser ativado. Para os três
+logins de demonstração sem banco persistente, inicie `run_demo.py` no lugar de
+`app.py`; esse servidor não acessa MongoDB e é somente para desenvolvimento.
 
 **Windows (PowerShell):**
 
@@ -148,26 +156,21 @@ Os comandos de cópia preservam um `.env` já configurado. A API estará em
 > como nos comandos acima. O Gunicorn é instalado apenas fora do Windows e
 > destina-se ao deploy.
 
-### 3. (Opcional) Inicie o frontend
+### 3. Inicie o frontend React
 
-Com a API rodando, abra **outro terminal** na pasta `CallMed` (irmã de
-`CallMed-backend`) e inicie o servidor local:
-
-**Windows (PowerShell):**
-
-```powershell
-..\CallMed-backend\.venv\Scripts\python.exe -m http.server 5500 --bind 127.0.0.1
-```
-
-**Linux:**
+Com a API rodando, abra um segundo terminal na pasta `Callmed-react`:
 
 ```bash
-../CallMed-backend/.venv/bin/python -m http.server 5500 --bind 127.0.0.1
+npm install
 ```
 
-Abra `http://127.0.0.1:5500/login.html`. Mantenha os dois terminais abertos
-enquanto usa o sistema; pressione `Ctrl+C` em cada um para encerrar os
-servidores. A configuração padrão de CORS da API já permite essa origem local.
+Copie `.env.example` para `.env` se ainda não existir; o valor local
+`VITE_API_URL=http://127.0.0.1:5000/api` já aponta para a API local. Inicie o
+frontend e abra `http://localhost:5173`:
+
+```bash
+npm run dev
+```
 
 ## Configuração de ambiente
 
@@ -180,7 +183,7 @@ ignorado pelo Git.
 | `API_HOST` | `127.0.0.1` | Backend local | Interface de rede usada pela API. |
 | `API_PORT` | `5000` | Backend local | Porta usada pela API; deve ser um inteiro entre 1 e 65535. |
 | `FLASK_DEBUG` | `false` | Backend | Ativa o debugger do Flask. Mantenha desativado fora do desenvolvimento local. |
-| `CORS_ORIGINS` | `http://localhost:5500,http://127.0.0.1:5500` | Backend/host | Origens autorizadas, separadas por vírgula. Em produção, informe a origem HTTPS exata do frontend. |
+| `CORS_ORIGINS` | `http://localhost:5500,http://127.0.0.1:5500,http://localhost:5173,http://127.0.0.1:5173` | Backend/host | Origens autorizadas, separadas por vírgula. Em produção, informe a origem HTTPS exata do frontend. |
 | `SECRET_KEY` | Obrigatória | Backend/host | Chave aleatória privada usada para assinar os tokens de autenticação. Não reutilize senha ou URI MongoDB. |
 | `TOKEN_MAX_AGE_SECONDS` | `3600` | Backend/host | Validade do token em segundos; permitido de 60 a 604800. |
 | `DATABASE_PROJECT_PATH` | Vazio | Backend local (opcional) | Caminho para o projeto de dados legado, usado somente quando `MONGO_URI` não está definido. Em produção não é necessário. |
@@ -197,8 +200,9 @@ do host.
 O backend **não usa `db.json` como persistência**. Em produção ele conecta
 diretamente ao MongoDB usando `MONGO_URI` e `DB_NAME` do ambiente do host; não
 precisa que o repositório `CallMed-Banco-de-dados` esteja instalado junto.
-Localmente, ainda pode carregar o `database.py` desse projeto para reutilizar
-a configuração existente.
+Esse repositório oficial está clonado ao lado do backend neste workspace e,
+localmente, o backend pode carregar seu `database.py` para reutilizar a conexão
+e as collections, incluindo `triagens`, usada pela triagem conversacional.
 
 | Dados | Collection |
 | --- | --- |
@@ -222,7 +226,11 @@ Se `MONGO_URI` estiver definido, o backend cria a conexão MongoDB diretamente
 e ignora `DATABASE_PROJECT_PATH`. Sem essa variável, tenta carregar o
 `CallMed-Banco-de-dados/database.py` ao lado do backend, que pode ler seu
 próprio `.env`. `DATABASE_PROJECT_PATH` permite apontar explicitamente a esse
-módulo legado.
+módulo.
+
+**Atenção:** credenciais que tenham sido publicadas no histórico Git do
+repositório de dados precisam ser rotacionadas no MongoDB. Remover o arquivo
+atual ou excluí-lo do índice local não apaga credenciais dos commits antigos.
 
 O `db.json` legado pode existir localmente, mas não é lido, atualizado ou
 utilizado como banco pelo backend.
@@ -232,6 +240,7 @@ utilizado como banco pelo backend.
 ```text
 CallMed-backend/
 ├── app.py
+├── run_demo.py     Servidor local com fixtures, sem persistência
 ├── config/          Configuração e carregamento de variáveis de ambiente
 ├── auth/            Decorators de autenticação e autorização
 ├── routes/          URLs, métodos HTTP e Flask Blueprints
@@ -291,7 +300,8 @@ aplicam às rotas indicadas como `Token`.
 | `GET` | `/api/medicos/<medico_id>/disponibilidade` | Token | Consulta horários; aceita `data` e parâmetros `hora` repetidos. |
 | `GET`, `POST` | `/api/pacientes` | Token | Lista (admin) ou cria/atualiza perfil permitido. |
 | `GET`, `PUT`, `DELETE` | `/api/pacientes/<paciente_id>` | Token | Consulta, atualiza ou exclui paciente segundo perfil/permissão. |
-| `GET`, `POST` | `/api/clinicas` | Admin | Lista, cria ou atualiza clínicas. |
+| `GET` | `/api/clinicas` | Token | Lista clínicas para descoberta autenticada. |
+| `POST` | `/api/clinicas` | Admin | Cria clínicas. |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/clinicas/<clinica_id>` | Admin | Consulta, atualiza ou exclui clínica. |
 | `GET`, `POST` | `/api/especialidades` | Token para leitura; Admin para criação | Lista ou cria especialidades. |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/especialidades/<especialidade_id>` | Token para leitura; Admin para alteração/exclusão | Consulta, atualiza ou exclui especialidade. |
@@ -310,8 +320,11 @@ aplicam às rotas indicadas como `Token`.
 | `GET`, `PATCH`, `DELETE` | `/api/triagem/conversas/<conversa_id>` | Token | Consulta, corrige os campos estruturados ou exclui conversa própria. |
 | `POST` | `/api/triagem/conversas/<conversa_id>/mensagens` | Token | Envia uma resposta e continua a conversa do estado salvo. |
 
-O cadastro de paciente cria o usuário e seu perfil vinculado. O agendamento
-exige paciente e médico existentes, data e horário válidos; nomes, telefone e
+O cadastro público de paciente cria o usuário e seu perfil vinculado. Para
+cadastrar um médico, envie `tipo: "clinica"`, `tipoClinica: "medico"`,
+`especialidade` e `crm`; a API cria o perfil profissional vinculado ao usuário.
+O cadastro público não permite criar administradores. O agendamento exige
+paciente e médico existentes, data e horário válidos; nomes, telefone e
 especialidade são preenchidos com os dados disponíveis. Um horário ocupado
 retorna conflito. As respostas mantêm aliases camelCase/snake_case legados
 quando aplicável.
@@ -390,8 +403,9 @@ se encontrar a especialidade nas collections cadastradas de especialidades ou
 de médicos. Não apresenta médicos, não consulta disponibilidade, não confirma
 matchmaking e não agenda. A entrada para a integração futura fica no estado
 `pending_matchmaking`, com os indicadores de disponibilidade e agendamento
-explicitamente falsos. A rota de matchmaking existente e o frontend não são
-alterados por esta feature.
+explicitamente falsos. Essa conversa não executa o matchmaking; a busca e o
+agendamento são feitos separadamente pelas rotas `/api/matchmaking` e
+`/api/agendamentos`, disponíveis no frontend React.
 
 Conversas contêm informação de saúde e devem ser tratadas como dados pessoais
 sensíveis. O deploy deve usar HTTPS, controles de acesso restritos, usuário
@@ -444,8 +458,8 @@ Os IDs, data, horário e relações devem corresponder a registros existentes e
 
 ## Publicação em produção: Netlify, Render e MongoDB Atlas
 
-O plano é publicar o frontend estático no Netlify, a API Python no Render e
-usar MongoDB Atlas como banco gerenciado. **Esses serviços e endereços ainda
+O plano é publicar o frontend React do repositório `Callmed-react` no Netlify,
+a API Python no Render e usar MongoDB Atlas como banco gerenciado. **Esses serviços e endereços ainda
 não foram criados**; portanto, domínios e URLs nesta seção são valores a
 substituir durante a configuração, não endereços publicados. O arquivo
 `render.yaml` prepara o backend do Render como Blueprint.
@@ -461,9 +475,9 @@ substituir durante a configuração, não endereços publicados. O arquivo
 
 ### 2. Publicar o frontend no Netlify
 
-1. Publique o repositório do frontend no GitHub e crie um site Netlify
-   conectado a esse repositório. `netlify.toml` configura a publicação da
-   raiz como site estático.
+1. Publique o repositório `Callmed-react` no GitHub e crie um site Netlify
+   conectado a esse repositório. `netlify.toml` configura `npm run build`,
+   publicação da pasta `dist` e fallback para rotas do React.
 2. Anote a URL HTTPS que o Netlify gerar. Ela ainda não existe antes da
    criação do site.
 
@@ -485,14 +499,13 @@ substituir durante a configuração, não endereços publicados. O arquivo
    com outros serviços; confirme a política de rede exigida pelo projeto. Se
    mudar a região do Render, confira e atualize a allowlist. Não mantenha
    `0.0.0.0/0` como regra permanente.
-5. Anote a URL HTTPS pública atribuída pelo Render. Ela ainda não existe antes
-   da criação do serviço.
-6. Atualize `CallMed/js/config.js` para usar `<URL_DO_RENDER>/api` e publique
-   a alteração no repositório do frontend para o Netlify fazer novo deploy.
-   O endereço `callmed-backend.onrender.com` no arquivo é apenas um valor
-   inicial: use o domínio que aparecer no painel do serviço.
-7. Teste `/api/health` na URL pública. Depois, teste login e uma rota
-   autenticada pela página do Netlify para confirmar também a conexão ao Atlas.
+5. Anote a URL HTTPS pública atribuída pelo Render e configure
+   `VITE_API_URL=https://<URL-DO-RENDER>/api` nas variáveis do site Netlify.
+   O valor padrão do frontend é `https://callmed-backend.onrender.com/api`;
+   use o domínio que aparecer no painel caso seja diferente.
+6. Teste `/api/health` na URL pública. Depois, teste cadastro, login, busca de
+   médicos e agendamento pela página do Netlify para confirmar também a conexão
+   ao Atlas.
 
 **Estado atual:** Netlify, Render e Atlas ainda não foram configurados; o
 repositório contém apenas a preparação para o deploy. Os domínios, as
@@ -537,8 +550,11 @@ se nenhum dos dois meios de conexão estiver configurado.
 
 ## Frontend
 
-Em produção, configure o frontend para usar o endereço HTTPS público da API e
-enviar o token de login no cabeçalho `Authorization` das rotas protegidas.
+O frontend React está em `Callmed-react`. Ele usa `VITE_API_URL` para localizar
+a API, envia o token Bearer nas rotas protegidas e oferece cadastro/login de
+pacientes e médicos, matchmaking por especialidade/sintomas, verificação de
+disponibilidade e agendamento. Configure a URL real do Render como variável de
+build no Netlify.
 
 ## Testes
 
@@ -565,7 +581,7 @@ rotas, autenticação ou repository.
 | Sintoma | O que verificar |
 | --- | --- |
 | `SECRET_KEY não definida` | Configure `SECRET_KEY` no `.env` local ou no ambiente do host e reinicie o processo. |
-| O frontend Netlify chama `localhost` | Confirme `CallMed/js/config.js`: em produção `CALLMED_API_URL` deve apontar para a URL HTTPS pública efetivamente atribuída pelo Render, terminada em `/api`. |
+| O frontend Netlify chama `localhost` | Configure `VITE_API_URL` nas variáveis de ambiente do Netlify com a URL HTTPS pública do Render, terminada em `/api`, e publique um novo deploy. |
 | Erro de CORS vindo do Netlify | Configure `CORS_ORIGINS` no Render com a origem HTTPS exata do site Netlify, sem caminho nem barra final, e redeploy/reinicie a API. |
 | Não foi possível localizar `database.py` | Para produção, configure `MONGO_URI` no ambiente do host; para o modo legado, confirme `DATABASE_PROJECT_PATH` ou disponibilize o projeto de dados ao lado do backend. |
 | `MONGO_URI não definida` | Configure-a no ambiente do host ou no `.env` local. Nunca a coloque no código. |
