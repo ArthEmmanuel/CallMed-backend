@@ -69,6 +69,12 @@ class UserService:
         if not isinstance(payload, dict):
             raise ServiceError("Os dados do usuário devem ser um objeto JSON", 400)
         normalized = normalize_profile_payload(payload) if frontend_fields else payload
+        if "tipoClinica" in payload:
+            normalized["tipoClinica"] = payload["tipoClinica"]
+        if "especialidade" in payload:
+            normalized["especialidade"] = payload["especialidade"]
+        if "crm" in payload:
+            normalized["crm"] = payload["crm"]
         name = self._required_text(normalized.get("nome"), "Nome")
         email = self._validated_email(normalized.get("email"))
         password = self._validated_password(normalized.get("senha"))
@@ -80,6 +86,11 @@ class UserService:
             raise ServiceError("Tipo de usuário inválido", 400)
         if public_registration and role == "admin":
             raise ServiceError("Não é permitido criar administrador pelo cadastro", 403)
+        clinic_role = str(normalized.get("tipoClinica", "")).strip().casefold()
+        if public_registration and clinic_role and clinic_role != "medico":
+            raise ServiceError("Tipo de perfil profissional inválido", 400)
+        if clinic_role and role != "clinica":
+            raise ServiceError("Perfil profissional exige uma conta de clínica", 400)
 
         user = {
             "id": self._next_numeric_id("usuarios"),
@@ -90,25 +101,45 @@ class UserService:
         }
         if role == "admin":
             user["tipoClinica"] = "admin"
+        elif role == "clinica" and clinic_role:
+            user["tipoClinica"] = clinic_role
 
-        self.repository.insert("usuarios", user)
+        profile_collection = None
+        profile = None
         if role == "paciente":
+            profile_collection = "pacientes"
+            profile = {
+                "id": user["id"],
+                "nome": name,
+                "email": email,
+                "telefone": "",
+                "dataNascimento": "",
+                "usuarioId": user["id"],
+                "status": "ativo",
+            }
+        elif role == "clinica" and clinic_role == "medico":
+            profile_collection = "medicos"
+            profile = {
+                "id": self._next_numeric_id(profile_collection),
+                "usuarioId": user["id"],
+                "nome": name,
+                "email": email,
+                "telefone": "",
+                "especialidade": self._required_text(
+                    normalized.get("especialidade"), "Especialidade"
+                ),
+                "crm": self._required_text(normalized.get("crm"), "CRM"),
+                "status": "ativo",
+            }
+        if profile_collection:
             try:
-                self.repository.insert(
-                    "pacientes",
-                    {
-                        "id": user["id"],
-                        "nome": name,
-                        "email": email,
-                        "telefone": "",
-                        "dataNascimento": "",
-                        "usuarioId": user["id"],
-                        "status": "ativo",
-                    },
-                )
+                self.repository.insert("usuarios", user)
+                self.repository.insert(profile_collection, profile)
             except Exception:
                 self.repository.delete("usuarios", user["id"])
                 raise
+        else:
+            self.repository.insert("usuarios", user)
         return sanitize_user(user)
 
     def update_user(self, user_id, payload, actor):

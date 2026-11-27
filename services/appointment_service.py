@@ -5,7 +5,7 @@ from datetime import datetime
 from repositories.data_repository import DataRepository
 from services.authorization import is_admin, user_role
 from services.errors import ServiceError
-from services.helpers import as_id, normalize_appointment, normalize_text
+from services.helpers import as_id, normalize_appointment, normalize_text, owns_profile
 
 
 DEFAULT_SLOTS = ["08:00", "09:00", "10:00", "11:00", "14:00", "15:00", "16:00", "17:00"]
@@ -276,10 +276,4 @@ class AppointmentService:
 
     @staticmethod
     def _owns_profile(profile, actor):
-        return str(profile.get("usuarioId", profile.get("id"))) == str(
-            actor.get("id")
-        ) or bool(
-            profile.get("email")
-            and str(profile["email"]).casefold()
-            == str(actor.get("email", "")).casefold()
-        )
+        return owns_profile(profile, actor)

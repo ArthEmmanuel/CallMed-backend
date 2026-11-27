@@ -11,6 +11,20 @@ def normalize_text(value):
     return str(value).strip().lower()
 
 
+def owns_profile(profile, actor):
+    profile_user_id = profile.get("usuarioId")
+    if profile_user_id is not None:
+        return str(profile_user_id) == str(actor.get("id"))
+
+    profile_email = profile.get("email")
+    if profile_email:
+        return str(profile_email).casefold() == str(
+            actor.get("email", "")
+        ).casefold()
+
+    return str(profile.get("id")) == str(actor.get("id"))
+
+
 def sanitize_user(user):
     if user is None:
         return None

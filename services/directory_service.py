@@ -4,6 +4,7 @@ from typing import Any
 from repositories.data_repository import DataRepository
 from services.authorization import is_admin, user_role
 from services.errors import ServiceError
+from services.helpers import owns_profile
 
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -296,14 +297,7 @@ class DirectoryService:
             raise ServiceError("Acesso não autorizado", 403)
 
         required_role = "paciente" if collection == "pacientes" else "medico"
-        related_id = record.get("usuarioId", record.get("id"))
-        owns_record = str(related_id) == str(actor.get("id"))
-        if not owns_record and record.get("email"):
-            owns_record = (
-                str(record["email"]).casefold()
-                == str(actor.get("email", "")).casefold()
-            )
-        if not owns_record or user_role(actor) != required_role:
+        if not owns_profile(record, actor) or user_role(actor) != required_role:
             raise ServiceError("Acesso não autorizado", 403)
 
     def _apply_updates(self, collection, record, payload, actor):

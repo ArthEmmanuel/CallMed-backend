@@ -2,7 +2,7 @@ from repositories.data_repository import DataRepository
 from services.authorization import is_admin
 from services.appointment_service import AppointmentService
 from services.errors import ServiceError
-from services.helpers import as_id, normalize_text
+from services.helpers import as_id, normalize_text, owns_profile
 
 
 MATCH_SPECIALTY_RULES = {
@@ -94,10 +94,7 @@ class MatchmakingService:
         if patient is None:
             raise ServiceError("Paciente não encontrado", 404)
         if actor and not is_admin(actor):
-            owns_patient = (
-                str(patient.get("usuarioId", patient.get("id")))
-                == str(actor.get("id"))
-            )
+            owns_patient = owns_profile(patient, actor)
             if str(actor.get("tipo", "")).casefold() != "paciente" or not owns_patient:
                 raise ServiceError("Acesso não autorizado", 403)
 
@@ -105,6 +102,8 @@ class MatchmakingService:
         top_specialties = [specialty for specialty, _ in matched_specialties[:3]]
         doctors = []
         for doctor in self.repository.get_all("medicos"):
+            if normalize_text(doctor.get("status", "ativo")) != "ativo":
+                continue
             specialty = normalize_text(doctor.get("especialidade", ""))
             score = 0
             specialty_hits = []
@@ -131,8 +130,7 @@ class MatchmakingService:
             else:
                 available = True
 
-            if "status" in doctor and str(doctor.get("status", "")).lower() == "ativo":
-                score += 5
+            score += 5
 
             if score > 0 and available:
                 doctors.append(

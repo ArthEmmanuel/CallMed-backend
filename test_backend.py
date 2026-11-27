@@ -209,6 +209,24 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertIn('status', resp.get_json())
 
+    def test_cors_allows_local_react_frontend(self):
+        response = self.client.options(
+            "/api/login",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+
+        self.assertEqual(
+            response.headers.get("Access-Control-Allow-Origin"),
+            "http://localhost:5173",
+        )
+        allowed_headers = response.headers.get("Access-Control-Allow-Headers", "").lower()
+        self.assertIn("authorization", allowed_headers)
+        self.assertIn("content-type", allowed_headers)
+
     def test_login_success(self):
         resp = self.client.post('/api/login', json={
             'email': 'admin@AgendaMed.com',
@@ -287,6 +305,84 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(registration.status_code, 403)
         self.assertEqual(malformed.status_code, 400)
 
+    def test_public_doctor_registration_creates_linked_profile_and_login(self):
+        client = self.app.test_client()
+        email = f"medico-{uuid4().hex}@example.com"
+        appointment = self.client.post(
+            "/api/agendamentos",
+            json={
+                "pacienteId": 3,
+                "medicoId": 4,
+                "data": (date.today() + timedelta(days=30)).isoformat(),
+                "hora": "09:30",
+            },
+        )
+        self.assertEqual(appointment.status_code, 201)
+        registration = client.post(
+            "/api/cadastro",
+            json={
+                "nome": "Dra. Nova",
+                "email": email,
+                "senha": "senha-segura",
+                "tipo": "clinica",
+                "tipoClinica": "medico",
+                "especialidade": "Cardiologia",
+                "crm": "123456-SP",
+            },
+        )
+
+        self.assertEqual(registration.status_code, 201)
+        user = registration.get_json()["usuario"]
+        doctor = self.repository.find_by_field("medicos", "usuarioId", user["id"])
+        self.assertEqual(user["tipoClinica"], "medico")
+        self.assertEqual(doctor["nome"], "Dra. Nova")
+        self.assertEqual(doctor["especialidade"], "Cardiologia")
+
+        login = client.post(
+            "/api/login",
+            json={"email": email, "senha": "senha-segura"},
+        )
+        self.assertEqual(login.status_code, 200)
+        headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+        self.assertEqual(
+            client.get("/api/agendamentos", headers=headers).status_code, 200
+        )
+        self.assertEqual(
+            client.get("/api/agendamentos", headers=headers).get_json(), []
+        )
+        self.assertEqual(
+            client.get(
+                f"/api/agendamentos/{appointment.get_json()['id']}",
+                headers=headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.put(
+                "/api/medicos/4",
+                json={"especialidade": "Pediatria"},
+                headers=headers,
+            ).status_code,
+            403,
+        )
+
+    def test_public_doctor_registration_requires_profile_fields_without_orphan_user(self):
+        email = f"medico-{uuid4().hex}@example.com"
+        response = self.app.test_client().post(
+            "/api/cadastro",
+            json={
+                "nome": "Médico sem CRM",
+                "email": email,
+                "senha": "senha-segura",
+                "tipo": "clinica",
+                "tipoClinica": "medico",
+                "especialidade": "Cardiologia",
+            },
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIsNone(self.repository.find_by_field("usuarios", "email", email))
+
     def test_get_medicos(self):
         resp = self.client.get('/api/medicos')
         self.assertEqual(resp.status_code, 200)
@@ -311,12 +407,13 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(doctor.get_json()['especialidade'], 'Pediatria')
 
     def test_complete_appointment_crud_and_conflict_validation(self):
+        future_date = (date.today() + timedelta(days=30)).isoformat()
         created = self.client.post(
             '/api/agendamentos',
             json={
                 'pacienteId': 3,
                 'medicoId': 4,
-                'data': '2026-10-20',
+                'data': future_date,
                 'hora': '09:30',
                 'observacoes': 'Consulta de acompanhamento',
             },
@@ -337,7 +434,7 @@ class BackendTests(unittest.TestCase):
             json={
                 'pacienteId': 3,
                 'medicoId': 4,
-                'data': '2026-10-20',
+                'data': future_date,
                 'hora': '09:30',
             },
         )
@@ -359,6 +456,7 @@ class BackendTests(unittest.TestCase):
         )
 
     def test_appointment_requires_existing_patient_doctor_and_slot(self):
+        future_date = (date.today() + timedelta(days=30)).isoformat()
         missing_fields = self.client.post('/api/agendamentos', json={})
         self.assertEqual(missing_fields.status_code, 400)
 
@@ -367,7 +465,7 @@ class BackendTests(unittest.TestCase):
             json={
                 'pacienteId': 999,
                 'medicoId': 4,
-                'data': '2026-10-20',
+                'data': future_date,
                 'hora': '09:30',
             },
         )
@@ -378,7 +476,7 @@ class BackendTests(unittest.TestCase):
             json={
                 'pacienteId': 3,
                 'medicoId': 999,
-                'data': '2026-10-20',
+                'data': future_date,
                 'hora': '09:30',
             },
         )
@@ -450,6 +548,53 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(disponibilidade.status_code, 200)
         horario = next(item for item in disponibilidade.get_json()['horarios'] if item['hora'] == '14:00')
         self.assertFalse(horario['disponivel'])
+
+    def test_matchmaking_excludes_inactive_doctors(self):
+        doctor = self.repository.get_by_id("medicos", 4)
+        doctor["status"] = "inativo"
+        self.repository.replace("medicos", doctor)
+
+        response = self.client.post(
+            "/api/matchmaking",
+            json={"paciente_id": 3, "necessidade": "dor no peito"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(
+            4, [item["id"] for item in response.get_json()["recomendacoes"]]
+        )
+
+    def test_patient_matchmaking_is_limited_to_its_own_profile(self):
+        client = self.app.test_client()
+        registration = client.post(
+            "/api/cadastro",
+            json={
+                "nome": "Paciente novo",
+                "email": f"paciente-{uuid4().hex}@example.com",
+                "senha": "senha-segura",
+                "tipo": "paciente",
+            },
+        )
+        user = registration.get_json()["usuario"]
+        login = client.post(
+            "/api/login",
+            json={"email": user["email"], "senha": "senha-segura"},
+        )
+        headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+
+        own_match = client.post(
+            "/api/matchmaking",
+            json={"paciente_id": user["id"], "necessidade": "cardiologia"},
+            headers=headers,
+        )
+        other_match = client.post(
+            "/api/matchmaking",
+            json={"paciente_id": 3, "necessidade": "cardiologia"},
+            headers=headers,
+        )
+
+        self.assertEqual(own_match.status_code, 200)
+        self.assertEqual(other_match.status_code, 403)
 
     def test_historico_and_triagem_routes(self):
         historico = self.client.get('/api/historico')
@@ -916,6 +1061,27 @@ class BackendTests(unittest.TestCase):
             self.client.get(f"/api/clinicas/{clinica['id']}").status_code,
             404,
         )
+
+    def test_authenticated_users_can_list_clinics_but_only_admins_can_create(self):
+        anonymous = self.app.test_client()
+        self.assertEqual(anonymous.get("/api/clinicas").status_code, 401)
+
+        patient = self.app.test_client()
+        login = patient.post(
+            "/api/login",
+            json={"email": "sabrina@AgendaMed.com", "senha": "123456"},
+        )
+        headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+
+        listed = patient.get("/api/clinicas", headers=headers)
+        self.assertEqual(listed.status_code, 200)
+        self.assertIsInstance(listed.get_json(), list)
+        denied = patient.post(
+            "/api/clinicas",
+            json={"nome": "Clínica sem autorização"},
+            headers=headers,
+        )
+        self.assertEqual(denied.status_code, 403)
 
     def test_specialty_crud_and_role_restrictions(self):
         specialties_url = "/api/especialidades"

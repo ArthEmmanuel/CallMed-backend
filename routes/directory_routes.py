@@ -32,8 +32,14 @@ def create_directory_blueprint(controller):
     blueprint.add_url_rule(
         "/api/clinicas",
         "clinics_collection",
+        token_required(controller.clinics_collection),
+        methods=["GET"],
+    )
+    blueprint.add_url_rule(
+        "/api/clinicas",
+        "create_clinic",
         admin_required(controller.clinics_collection),
-        methods=["GET", "POST"],
+        methods=["POST"],
     )
     blueprint.add_url_rule(
         "/api/clinicas/<string:clinic_id>",
