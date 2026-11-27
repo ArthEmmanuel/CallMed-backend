@@ -2,6 +2,7 @@ import os
 import secrets
 
 from app import create_app
+from demo_app import add_demo_login_route
 from test_backend import InMemoryRepository
 
 
@@ -17,6 +18,7 @@ app = create_app(
         "SECRET_KEY": os.getenv("SECRET_KEY") or secrets.token_urlsafe(32),
     },
 )
+add_demo_login_route(app)
 
 
 if __name__ == "__main__":

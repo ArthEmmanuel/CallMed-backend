@@ -227,6 +227,75 @@ class BackendTests(unittest.TestCase):
         self.assertIn("authorization", allowed_headers)
         self.assertIn("content-type", allowed_headers)
 
+    def test_demo_app_is_isolated_and_allows_only_configured_cors_origin(self):
+        from demo_app import create_demo_app
+
+        with patch.dict(
+            os.environ,
+            {
+                "CALLMED_DEMO_SANDBOX": "0",
+                "SECRET_KEY": "sandbox-test-secret",
+                "CORS_ORIGINS": "https://calmede.netlify.app",
+                "MONGO_URI": "",
+            },
+            clear=False,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "CALLMED_DEMO_SANDBOX"):
+                create_demo_app()
+
+        with patch.dict(
+            os.environ,
+            {
+                "CALLMED_DEMO_SANDBOX": "1",
+                "SECRET_KEY": "sandbox-test-secret",
+                "CORS_ORIGINS": "https://calmede.netlify.app",
+                "MONGO_URI": "",
+            },
+            clear=False,
+        ):
+            with patch("app.MongoRepository") as mongo_repository:
+                demo_app = create_demo_app()
+
+        mongo_repository.assert_not_called()
+        response = demo_app.test_client().options(
+            "/api/login",
+            headers={
+                "Origin": "https://calmede.netlify.app",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        self.assertEqual(
+            response.headers.get("Access-Control-Allow-Origin"),
+            "https://calmede.netlify.app",
+        )
+        login = demo_app.test_client().post(
+            "/api/demo-login/patient",
+        )
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(login.get_json()["usuario"]["email"], "sabrina@AgendaMed.com")
+        self.assertEqual(
+            demo_app.test_client().post("/api/demo-login/unknown").status_code,
+            404,
+        )
+
+        with patch.dict(
+            os.environ,
+            {
+                "CALLMED_DEMO_SANDBOX": "1",
+                "SECRET_KEY": "sandbox-test-secret",
+                "CORS_ORIGINS": "https://calmede.netlify.app",
+                "MONGO_URI": "mongodb://production-database.example",
+            },
+            clear=False,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "não pode usar MongoDB"):
+                create_demo_app()
+
+    def test_public_api_does_not_expose_demo_login_route(self):
+        response = self.client.post("/api/demo-login/admin")
+        self.assertEqual(response.status_code, 404)
+
     def test_login_success(self):
         resp = self.client.post('/api/login', json={
             'email': 'admin@AgendaMed.com',

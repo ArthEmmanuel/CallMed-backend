@@ -16,6 +16,24 @@ services:
       - key: DB_NAME
         value: callmed
       - key: CORS_ORIGINS
-        sync: false
+        value: https://calmede.netlify.app
+      - key: FLASK_DEBUG
+        value: false
+  - type: web
+    name: callmed-demo
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --bind 0.0.0.0:$PORT 'demo_app:create_demo_app()'
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: CALLMED_DEMO_SANDBOX
+        value: "1"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://calmede.netlify.app
       - key: FLASK_DEBUG
         value: false

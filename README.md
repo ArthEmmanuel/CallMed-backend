@@ -44,6 +44,14 @@ descarta alterações ao reiniciar e escuta apenas em `127.0.0.1`. Para dados
 persistentes, configure o MongoDB e execute `app.py`; as contas de demonstração
 não são criadas no banco de produção.
 
+O `render.yaml` também define um serviço Render separado, `callmed-demo`, para
+os botões públicos de demonstração. Esse serviço exige `CALLMED_DEMO_SANDBOX=1`,
+usa somente fixtures em memória e recusa iniciar se `MONGO_URI` estiver
+configurada. As alterações feitas nele não persistem e não alcançam o serviço
+principal nem o MongoDB de produção. Configure `VITE_DEMO_API_URL` no Netlify
+somente se o domínio do sandbox criado pelo Render for diferente do padrão
+`https://callmed-demo.onrender.com/api`.
+
 ### Windows (PowerShell)
 
 Na primeira execução, abra um terminal na pasta `CallMed-backend`:
@@ -478,17 +486,19 @@ substituir durante a configuração, não endereços publicados. O arquivo
 1. Publique o repositório `Callmed-react` no GitHub e crie um site Netlify
    conectado a esse repositório. `netlify.toml` configura `npm run build`,
    publicação da pasta `dist` e fallback para rotas do React.
-2. Anote a URL HTTPS que o Netlify gerar. Ela ainda não existe antes da
-   criação do site.
+2. Use a URL HTTPS pública do site Netlify (por exemplo,
+   `https://calmede.netlify.app`) e confira o domínio efetivamente exibido no
+   painel caso tenha um domínio personalizado.
 
 ### 3. Publicar a API no Render
 
 1. Publique `CallMed-backend` no GitHub e crie um Blueprint no Render usando
    o `render.yaml`. Não publique arquivos `.env` nem credenciais.
-2. No Blueprint, configure `MONGO_URI` com a URI privada do Atlas e
-   `CORS_ORIGINS` com a origem HTTPS gerada pelo Netlify, sem caminho e sem
-   barra final. Se tiver domínio próprio, inclua as origens efetivamente
-   usadas, separadas por vírgula.
+2. No Blueprint, configure `MONGO_URI` com a URI privada do Atlas.
+   `CORS_ORIGINS` permite `https://calmede.netlify.app` por padrão; altere para
+   a origem HTTPS efetivamente usada se o domínio do site for diferente, sem
+   caminho e sem barra final. O serviço `callmed-demo` usa a mesma origem e não
+   recebe `MONGO_URI`.
 3. O Blueprint gera `SECRET_KEY`, define `DB_NAME=callmed`, desativa o debug,
    instala as dependências e inicia Gunicorn na porta do Render. Não configure
    `DATABASE_PROJECT_PATH`: o projeto de dados separado não é necessário em
@@ -499,18 +509,20 @@ substituir durante a configuração, não endereços publicados. O arquivo
    com outros serviços; confirme a política de rede exigida pelo projeto. Se
    mudar a região do Render, confira e atualize a allowlist. Não mantenha
    `0.0.0.0/0` como regra permanente.
-5. Anote a URL HTTPS pública atribuída pelo Render e configure
-   `VITE_API_URL=https://<URL-DO-RENDER>/api` nas variáveis do site Netlify.
-   O valor padrão do frontend é `https://callmed-backend.onrender.com/api`;
-   use o domínio que aparecer no painel caso seja diferente.
+5. Anote as URLs HTTPS públicas do backend e do serviço `callmed-demo`.
+   Configure `VITE_API_URL=https://<URL-DO-RENDER>/api` no Netlify; o valor
+   padrão é `https://callmed-backend.onrender.com/api`. O sandbox usa
+   `https://callmed-demo.onrender.com/api` por padrão; defina
+   `VITE_DEMO_API_URL` somente se o domínio atribuído for diferente. Nunca
+   aponte `VITE_DEMO_API_URL` para a API principal.
 6. Teste `/api/health` na URL pública. Depois, teste cadastro, login, busca de
    médicos e agendamento pela página do Netlify para confirmar também a conexão
    ao Atlas.
 
-**Estado atual:** Netlify, Render e Atlas ainda não foram configurados; o
-repositório contém apenas a preparação para o deploy. Os domínios, as
-credenciais do Atlas, a allowlist de rede e as origens CORS devem ser
-preenchidos quando os serviços forem criados.
+Os domínios e segredos do Atlas são configurados nos painéis dos provedores,
+não no repositório. O endpoint `/api/health` confirma que o processo da API
+está acessível, mas cadastro/login devem ser testados para validar também o
+MongoDB e a configuração de CORS do domínio Netlify.
 
 Os segredos devem ser configurados no painel do provedor que executa a API.
 GitHub Actions Secrets não se tornam automaticamente variáveis de ambiente do
