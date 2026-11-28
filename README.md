@@ -367,6 +367,15 @@ Pesos não aplicáveis são removidos e os restantes são normalizados. O campo
 `secao_recomendacao` separa melhor correspondência de outras opções compatíveis.
 Ausência de dados nunca gera pontuação de qualidade clínica ou reputação.
 
+O matchmaking aceita preferências explícitas de gênero profissional
+(`feminino` ou `masculino`) e distingue preferência flexível de condição
+obrigatória. Gênero nunca é inferido pelo nome ou aparência. Coordenadas
+precisas são aceitas somente em buscas autorizadas pelo usuário e utilizadas
+para calcular distância em linha reta com a fórmula de Haversine. O backend
+não envia coordenadas ao provedor externo de IA e não devolve coordenadas
+precisas nos perfis públicos; pode devolver a distância aproximada e o tipo
+`linha_reta` quando houver dados reais dos profissionais ou clínicas.
+
 Agendamentos novos são sempre persistidos como `pendente_confirmacao`,
 independentemente do campo `status` enviado pelo cliente. Atualizações de
 status exigem autorização do profissional, administrador ou regra de
@@ -374,6 +383,13 @@ cancelamento do paciente. A chave `clientRequestId` evita duplicação apenas na
 criação; atualizações posteriores continuam sendo processadas pelo endpoint
 após o agendamento existir. Notificações são registradas em `notificacoes`,
 ordenadas por destinatário/data e protegidas por chave de idempotência do evento.
+
+A agenda usa `GET /api/agenda/calendario` com filtros opcionais de período,
+profissional, clínica, especialidade, status e modalidade. O backend aplica
+isolamento por papel: paciente recebe apenas seus agendamentos, médico recebe
+somente os vinculados ao próprio perfil e administrador recebe a visão geral.
+`POST /api/agenda/bloqueios` permite que médico/admin registre um intervalo
+real na agenda do profissional; o bloqueio é validado contra data e horários.
 
 ### Triagem conversacional
 

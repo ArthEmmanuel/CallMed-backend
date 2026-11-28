@@ -359,10 +359,46 @@ class AppointmentService:
         existing_blocks = agenda.get("bloqueios")
         if not isinstance(existing_blocks, list):
             existing_blocks = []
+        for existing_block in existing_blocks:
+            if (
+                isinstance(existing_block, dict)
+                and str(existing_block.get("data", "")) == block_date
+                and str(existing_block.get("inicio", "")) == start
+                and str(existing_block.get("fim", "")) == end
+            ):
+                return {
+                    "mensagem": "Este horário já estava bloqueado",
+                    "bloqueio": existing_block,
+                }
+
+        requested_start = self._minute_of_day(start)
+        requested_end = self._minute_of_day(end)
+        for existing_block in existing_blocks:
+            if not isinstance(existing_block, dict) or str(
+                existing_block.get("data", "")
+            ) != block_date:
+                continue
+            existing_start = existing_block.get("inicio")
+            existing_end = existing_block.get("fim")
+            if (
+                not isinstance(existing_start, str)
+                or not TIME_PATTERN.fullmatch(existing_start)
+                or not isinstance(existing_end, str)
+                or not TIME_PATTERN.fullmatch(existing_end)
+                or (
+                    self._minute_of_day(existing_start) < requested_end
+                    and self._minute_of_day(existing_end) > requested_start
+                )
+            ):
+                raise ServiceError(
+                    "Este horário já está total ou parcialmente bloqueado", 409
+                )
         numeric_ids = [
             item.get("id")
             for item in existing_blocks
-            if isinstance(item.get("id"), int)
+            if isinstance(item, dict)
+            and isinstance(item.get("id"), int)
+            and not isinstance(item.get("id"), bool)
         ]
         block = {
             "id": max(numeric_ids, default=0) + 1,

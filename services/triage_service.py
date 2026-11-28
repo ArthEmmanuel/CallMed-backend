@@ -88,6 +88,18 @@ class TriageService:
                 "data_desejada": None,
                 "periodo": None,
                 "modalidade": None,
+                "cidade": None,
+                "bairro": None,
+                "clinica_id": None,
+                "genero_profissional": None,
+                "genero_obrigatorio": False,
+                "raio_km": None,
+                "latitude": None,
+                "longitude": None,
+                "acessibilidade": None,
+                "lingua": None,
+                "convenio": None,
+                "ampliar_busca": False,
             },
             "regra_triagem": RULES_VERSION,
             "base_conhecimento": {
@@ -402,6 +414,18 @@ class TriageService:
                     "data_desejada": None,
                     "periodo": None,
                     "modalidade": None,
+                    "cidade": None,
+                    "bairro": None,
+                    "clinica_id": None,
+                    "genero_profissional": None,
+                    "genero_obrigatorio": False,
+                    "raio_km": None,
+                    "latitude": None,
+                    "longitude": None,
+                    "acessibilidade": None,
+                    "lingua": None,
+                    "convenio": None,
+                    "ampliar_busca": False,
                 }
                 suggestions = (
                     conversation.get("especialidades_sugeridas", {})
@@ -1314,6 +1338,176 @@ class TriageService:
                 awaiting,
                 "Posso explicar melhor. Qual parte ficou confusa?",
             )
+        else:
+            preferences = conversation.setdefault("preferencias", {})
+            if any(
+                phrase in normalized
+                for phrase in (
+                    "atendimento online",
+                    "consulta online",
+                    "pode ser online",
+                    "prefiro online",
+                    "so consigo online",
+                )
+            ):
+                preferences["modalidade"] = "online"
+                response = (
+                    "Entendi: vou considerar atendimento online e manter os "
+                    "demais critérios da sua busca."
+                )
+            elif any(
+                phrase in normalized
+                for phrase in (
+                    "atendimento presencial",
+                    "consulta presencial",
+                    "prefiro presencial",
+                    "pode ser presencial",
+                )
+            ):
+                preferences["modalidade"] = "presencial"
+                response = (
+                    "Entendi: vou considerar atendimento presencial e manter "
+                    "os demais critérios da sua busca."
+                )
+            elif any(
+                phrase in normalized
+                for phrase in (
+                    "pela manha",
+                    "de manha",
+                    "so consigo de manha",
+                    "periodo da manha",
+                )
+            ):
+                preferences["periodo"] = "manha"
+                response = "Entendi: vou verificar opções compatíveis pela manhã."
+            elif any(
+                phrase in normalized
+                for phrase in (
+                    "pela tarde",
+                    "a tarde",
+                    "so consigo a tarde",
+                )
+            ):
+                preferences["periodo"] = "tarde"
+                response = "Entendi: vou verificar opções compatíveis pela tarde."
+            elif any(
+                phrase in normalized
+                for phrase in (
+                    "pela noite",
+                    "a noite",
+                    "so consigo a noite",
+                )
+            ):
+                preferences["periodo"] = "noite"
+                response = "Entendi: vou verificar opções compatíveis pela noite."
+            elif any(
+                phrase in normalized
+                for phrase in (
+                    "somente uma medica",
+                    "só uma médica",
+                    "so uma medica",
+                    "exclusivamente uma medica",
+                )
+            ):
+                preferences["genero_profissional"] = "feminino"
+                preferences["genero_obrigatorio"] = True
+                response = (
+                    "Entendi: para esta busca, considerarei somente profissionais "
+                    "cadastrados como mulheres. Profissionais sem essa informação "
+                    "não serão presumidos."
+                )
+            elif any(
+                phrase in normalized
+                for phrase in (
+                    "prefiro uma medica",
+                    "prefiro uma médica",
+                    "prefiro mulher",
+                    "gostaria de uma medica",
+                )
+            ):
+                preferences["genero_profissional"] = "feminino"
+                preferences["genero_obrigatorio"] = False
+                response = (
+                    "Entendi: vou priorizar profissionais cadastrados como mulheres "
+                    "sem excluir automaticamente outros profissionais elegíveis."
+                )
+            elif any(
+                phrase in normalized
+                for phrase in (
+                    "somente um medico",
+                    "somente um médico",
+                    "só um médico",
+                    "exclusivamente um medico",
+                )
+            ):
+                preferences["genero_profissional"] = "masculino"
+                preferences["genero_obrigatorio"] = True
+                response = (
+                    "Entendi: para esta busca, considerarei somente profissionais "
+                    "cadastrados como homens."
+                )
+            elif any(
+                phrase in normalized
+                for phrase in (
+                    "prefiro um medico",
+                    "prefiro um médico",
+                    "prefiro homem",
+                    "gostaria de um medico",
+                )
+            ):
+                preferences["genero_profissional"] = "masculino"
+                preferences["genero_obrigatorio"] = False
+                response = (
+                    "Entendi: vou priorizar profissionais cadastrados como homens "
+                    "sem excluir automaticamente outros profissionais elegíveis."
+                )
+            elif any(
+                phrase in normalized
+                for phrase in (
+                    "sem preferencia de genero",
+                    "não tenho preferência de gênero",
+                    "nao tenho preferencia de genero",
+                    "não informar gênero",
+                    "nao informar genero",
+                    "tanto faz",
+                    "qualquer profissional",
+                )
+            ):
+                preferences["genero_profissional"] = None
+                preferences["genero_obrigatorio"] = False
+                response = "Entendi: não aplicarei preferência de gênero nesta busca."
+            elif any(
+                phrase in normalized
+                for phrase in (
+                    "mais perto",
+                    "mais próximo",
+                    "mais proximo",
+                    "perto de casa",
+                    "mais perto de mim",
+                )
+            ):
+                preferences["ampliar_busca"] = False
+                response = (
+                    "Entendi que proximidade é importante. Informe a cidade ou "
+                    "bairro de atendimento ou autorize a localização no dispositivo."
+                )
+            elif any(
+                phrase in normalized
+                for phrase in (
+                    "outra opção",
+                    "outra opcao",
+                    "não gostei",
+                    "nao gostei",
+                    "mostre outras",
+                    "amplie a busca",
+                    "procure em outra",
+                )
+            ):
+                preferences["ampliar_busca"] = True
+                response = (
+                    "Vou manter especialidade e critérios obrigatórios e ampliar "
+                    "somente as preferências não obrigatórias para procurar alternativas."
+                )
 
         if response is None:
             return False

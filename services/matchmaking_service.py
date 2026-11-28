@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from math import asin, cos, radians, sin, sqrt
 import unicodedata
 
 from repositories.data_repository import DataRepository
@@ -49,6 +50,12 @@ class MatchmakingService:
         location=None,
         modality=None,
         period=None,
+        neighborhood=None,
+        latitude=None,
+        longitude=None,
+        radius_km=None,
+        gender_preference=None,
+        gender_mandatory=False,
         page=1,
         page_size=20,
         sort_by="relevance",
@@ -97,6 +104,33 @@ class MatchmakingService:
             raise ServiceError("A ordenação solicitada é inválida", 400)
         if period not in (None, "", "manha", "tarde", "noite", "sem_preferencia"):
             raise ServiceError("O período solicitado é inválido", 400)
+        for name, value in (
+            ("bairro", neighborhood),
+            ("preferência de gênero", gender_preference),
+        ):
+            if value is not None and not isinstance(value, str):
+                raise ServiceError(f"O filtro de {name} é inválido", 400)
+        if gender_preference is not None:
+            gender_preference = str(gender_preference).strip().casefold()
+            if gender_preference not in ("feminino", "masculino", "sem_preferencia"):
+                raise ServiceError("A preferência de gênero é inválida", 400)
+        if not isinstance(gender_mandatory, bool):
+            raise ServiceError("A modalidade da preferência de gênero é inválida", 400)
+        if latitude is not None or longitude is not None:
+            try:
+                latitude = float(latitude)
+                longitude = float(longitude)
+            except (TypeError, ValueError):
+                raise ServiceError("Coordenadas de localização inválidas", 400)
+            if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+                raise ServiceError("Coordenadas de localização inválidas", 400)
+        if radius_km is not None:
+            try:
+                radius_km = float(radius_km)
+            except (TypeError, ValueError):
+                raise ServiceError("O raio de proximidade é inválido", 400)
+            if not 1 <= radius_km <= 500:
+                raise ServiceError("O raio de proximidade deve ficar entre 1 e 500 km", 400)
         if (date is None) != (hour is None) and hour is not None:
             raise ServiceError(
                 "Informe a data junto com o horário para filtrar por um horário específico",
@@ -117,6 +151,22 @@ class MatchmakingService:
                 modality = preferences.get("modalidade")
             if period is None:
                 period = preferences.get("periodo")
+            if neighborhood is None:
+                neighborhood = preferences.get("bairro")
+            if gender_preference is None:
+                gender_preference = preferences.get("genero_profissional")
+            if gender_preference == "sem_preferencia":
+                gender_preference = None
+            if latitude is None:
+                latitude = preferences.get("latitude")
+            if longitude is None:
+                longitude = preferences.get("longitude")
+            if radius_km is None:
+                radius_km = preferences.get("raio_km")
+            if not gender_mandatory:
+                gender_mandatory = bool(
+                    preferences.get("genero_obrigatorio", False)
+                )
             if triage_data.get("verificacao_seguranca") != "sem_sinal_grave_relatado":
                 raise ServiceError(
                     "A checagem de segurança da pré-triagem precisa ser esclarecida antes da busca. "
@@ -157,6 +207,11 @@ class MatchmakingService:
                     modality,
                     period,
                     date,
+                    neighborhood,
+                    gender_preference,
+                    latitude,
+                    longitude,
+                    radius_km,
                 )
             ):
                 raise ServiceError(
@@ -342,6 +397,14 @@ class MatchmakingService:
             doctor_clinics = doctor["_clinicasCatalogo"]
             profile_values = self._profile_values(doctor, doctor_clinics, doctor_specialties)
             doctor_modalities = self._doctor_modalities(doctor)
+            doctor_gender = self._doctor_gender(doctor)
+            if gender_preference and gender_mandatory:
+                if (
+                    doctor_gender is None
+                    or _normalize_match_text(doctor_gender)
+                    != _normalize_match_text(gender_preference)
+                ):
+                    continue
             if doctor_name and not self._contains_filter(
                 doctor_name, [doctor.get("nome", "")]
             ):
@@ -364,6 +427,20 @@ class MatchmakingService:
                 for item in doctor_modalities
             ):
                 continue
+            if neighborhood and not self._contains_filter(
+                neighborhood,
+                self._locations(doctor, doctor_clinics),
+            ):
+                continue
+            distance_km = self._distance_km(
+                latitude,
+                longitude,
+                doctor,
+                doctor_clinics,
+            )
+            if radius_km is not None:
+                if distance_km is None or distance_km > radius_km:
+                    continue
             if query and not self._contains_filter(query, profile_values):
                 continue
 
@@ -436,6 +513,12 @@ class MatchmakingService:
                 date,
                 available,
                 availability_verified,
+                latitude,
+                longitude,
+                distance_km,
+                doctor_gender,
+                gender_preference,
+                gender_mandatory,
             )
             item = {
                 "id": doctor.get("id"),
@@ -471,6 +554,9 @@ class MatchmakingService:
                     else "outras_opcoes"
                 ),
             }
+            if distance_km is not None:
+                item["distanciaKm"] = round(distance_km, 1)
+                item["distanciaTipo"] = "linha_reta"
             item.update(self._public_profile(doctor))
             if matching_slots:
                 item["horariosDisponiveis"] = matching_slots
@@ -487,6 +573,9 @@ class MatchmakingService:
             doctors.sort(
                 key=lambda item: (
                     -item["compatibilidade"]["pontuacao"],
+                    item.get("distanciaKm")
+                    if item.get("distanciaKm") is not None
+                    else float("inf"),
                     specialty_rank.get(_normalize_match_text(item["especialidade"]), 999),
                     _normalize_match_text(item["nome"]),
                     str(item["id"]),
@@ -686,6 +775,9 @@ class MatchmakingService:
                     "nome": name.strip(),
                     "localizacao": candidate.get("localizacao") or candidate.get("endereco") or candidate.get("cidade"),
                     "cidade": candidate.get("cidade"),
+                    "bairro": candidate.get("bairro"),
+                    "latitude": candidate.get("latitude"),
+                    "longitude": candidate.get("longitude"),
                 }
             )
         return result
@@ -716,6 +808,73 @@ class MatchmakingService:
         ]
 
     @staticmethod
+    def _doctor_gender(doctor):
+        for field in ("generoProfissional", "genero", "sexoProfissional", "sexo"):
+            value = doctor.get(field)
+            if isinstance(value, str) and value.strip():
+                normalized = _normalize_match_text(value)
+                if normalized in ("feminino", "mulher", "medica", "médica"):
+                    return "feminino"
+                if normalized in ("masculino", "homem", "medico", "médico"):
+                    return "masculino"
+        return None
+
+    @staticmethod
+    def _haversine_km(latitude_a, longitude_a, latitude_b, longitude_b):
+        latitude_a = radians(float(latitude_a))
+        longitude_a = radians(float(longitude_a))
+        latitude_b = radians(float(latitude_b))
+        longitude_b = radians(float(longitude_b))
+        latitude_delta = latitude_b - latitude_a
+        longitude_delta = longitude_b - longitude_a
+        haversine = (
+            sin(latitude_delta / 2) ** 2
+            + cos(latitude_a)
+            * cos(latitude_b)
+            * sin(longitude_delta / 2) ** 2
+        )
+        return 6371.0 * 2 * asin(sqrt(haversine))
+
+    def _distance_km(self, latitude, longitude, doctor, doctor_clinics):
+        if latitude is None or longitude is None:
+            return None
+        try:
+            patient_latitude = float(latitude)
+            patient_longitude = float(longitude)
+        except (TypeError, ValueError):
+            return None
+
+        locations = []
+        for clinic in doctor_clinics:
+            if clinic.get("latitude") is not None and clinic.get("longitude") is not None:
+                locations.append((clinic["latitude"], clinic["longitude"]))
+        for field_latitude, field_longitude in (
+            ("latitude", "longitude"),
+            ("lat", "lng"),
+        ):
+            if (
+                doctor.get(field_latitude) is not None
+                and doctor.get(field_longitude) is not None
+            ):
+                locations.append(
+                    (doctor[field_latitude], doctor[field_longitude])
+                )
+        distances = []
+        for latitude_value, longitude_value in locations:
+            try:
+                distances.append(
+                    self._haversine_km(
+                        patient_latitude,
+                        patient_longitude,
+                        latitude_value,
+                        longitude_value,
+                    )
+                )
+            except (TypeError, ValueError):
+                continue
+        return min(distances) if distances else None
+
+    @staticmethod
     def _contains_filter(query, values):
         needle = _normalize_match_text(query)
         if not needle:
@@ -740,6 +899,7 @@ class MatchmakingService:
             "fotoUrl", "foto", "avatar",
             "localizacao", "cidade", "endereco", "modalidade", "descricao",
             "biografia", "formacao", "experiencia",
+            "bairro", "genero", "generoProfissional",
         )
         return {
             field: doctor[field]
@@ -785,6 +945,12 @@ class MatchmakingService:
         date,
         available,
         availability_checked,
+        latitude,
+        longitude,
+        distance_km,
+        doctor_gender,
+        gender_preference,
+        gender_mandatory,
     ):
         weights = {
             "especialidade": 35,
@@ -842,6 +1008,28 @@ class MatchmakingService:
                 criteria.append(
                     f"Atende na clínica {selected_clinic.get('nome') or selected_clinic.get('name')}, conforme sua preferência."
                 )
+
+        if gender_preference:
+            weights["preferencia_genero"] = 10
+            if doctor_gender is None:
+                scores["preferencia_genero"] = 0.5 if not gender_mandatory else 0.0
+                unverifiable.append("gênero profissional declarado")
+            elif _normalize_match_text(doctor_gender) == _normalize_match_text(gender_preference):
+                scores["preferencia_genero"] = 1.0
+                criteria.append(
+                    "O profissional declarou correspondência com a preferência de gênero informada."
+                )
+            else:
+                scores["preferencia_genero"] = 0.0
+
+        if distance_km is not None:
+            weights["proximidade"] = 20
+            scores["proximidade"] = max(0.0, 1.0 - (distance_km / 100.0))
+            criteria.append(
+                f"Local de atendimento está a aproximadamente {distance_km:.1f} km em linha reta."
+            )
+        elif latitude is not None or longitude is not None:
+            unverifiable.append("distância geográfica")
 
         if location:
             matched = bool(
