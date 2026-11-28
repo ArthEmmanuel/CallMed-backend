@@ -46,6 +46,18 @@ class MongoRepository(DataRepository):
             partialFilterExpression={"clientRequestId": {"$type": "string"}},
             name="uniq_appointment_request_id",
         )
+        appointments.create_index(
+            [("medicoId", 1), ("data", 1), ("hora", 1)],
+            name="appointment_calendar_doctor_date",
+        )
+        appointments.create_index(
+            [("pacienteId", 1), ("data", 1)],
+            name="appointment_calendar_patient_date",
+        )
+        appointments.create_index(
+            [("clinicaId", 1), ("data", 1), ("status", 1)],
+            name="appointment_calendar_clinic_status",
+        )
         self._collection("configuracoes_usuario").create_index(
             [("usuarioId", 1), ("tipo", 1)],
             unique=True,

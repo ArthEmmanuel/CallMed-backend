@@ -386,6 +386,34 @@ class ApiController:
             )
         )
 
+    def calendar_agenda(self):
+        filters = {
+            "dataInicial": request.args.get("dataInicial"),
+            "dataFinal": request.args.get("dataFinal"),
+            "medicoId": request.args.get("medicoId"),
+            "clinicaId": request.args.get("clinicaId"),
+            "status": request.args.get("status"),
+            "especialidade": request.args.get("especialidade"),
+            "modalidade": request.args.get("modalidade"),
+            "incluirDemonstracao": request.args.get(
+                "incluirDemonstracao", "false"
+            ),
+        }
+        return jsonify(
+            self.appointments.get_calendar(
+                g.authenticated_user,
+                filters,
+            )
+        )
+
+    def calendar_block(self):
+        return jsonify(
+            self.appointments.save_block(
+                self._payload(),
+                g.authenticated_user,
+            )
+        ), 201
+
     def legacy_agenda(self):
         if request.method == "GET":
             return jsonify(
@@ -452,6 +480,18 @@ class ApiController:
         location = payload.get("localizacao", payload.get("cidade"))
         modality = payload.get("modalidade")
         period = payload.get("periodo", payload.get("periodoHorario"))
+        neighborhood = payload.get("bairro")
+        latitude = payload.get("latitude")
+        longitude = payload.get("longitude")
+        radius_km = payload.get("raioKm", payload.get("raio_km"))
+        gender_preference = payload.get(
+            "generoProfissional",
+            payload.get("genero_profissional"),
+        )
+        gender_mandatory = payload.get(
+            "generoObrigatorio",
+            payload.get("genero_obrigatorio", False),
+        )
         if not any(
             (
                 need,
@@ -461,6 +501,11 @@ class ApiController:
                 location,
                 modality,
                 period,
+                neighborhood,
+                gender_preference,
+                latitude,
+                longitude,
+                radius_km,
                 payload.get("data"),
                 payload.get("especialidade"),
                 triage_id,
@@ -484,6 +529,12 @@ class ApiController:
             location=location,
             modality=modality,
             period=period,
+            neighborhood=neighborhood,
+            latitude=latitude,
+            longitude=longitude,
+            radius_km=radius_km,
+            gender_preference=gender_preference,
+            gender_mandatory=gender_mandatory,
             page=payload.get("pagina", payload.get("page", 1)),
             page_size=payload.get("porPagina", payload.get("pageSize", 20)),
             sort_by=payload.get("ordenacao", payload.get("sort", "relevance")),

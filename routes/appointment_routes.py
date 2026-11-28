@@ -6,6 +6,18 @@ from auth import token_required
 def create_appointment_blueprint(controller):
     blueprint = Blueprint("appointments", __name__)
     blueprint.add_url_rule(
+        "/api/agenda/calendario",
+        "calendar_agenda",
+        token_required(controller.calendar_agenda),
+        methods=["GET"],
+    )
+    blueprint.add_url_rule(
+        "/api/agenda/bloqueios",
+        "calendar_block",
+        token_required(controller.calendar_block),
+        methods=["POST"],
+    )
+    blueprint.add_url_rule(
         "/api/agendamentos",
         "appointments_collection",
         token_required(controller.appointments_collection),

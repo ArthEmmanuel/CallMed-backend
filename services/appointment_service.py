@@ -35,6 +35,383 @@ class AppointmentService:
     def __init__(self, repository: DataRepository):
         self.repository = repository
 
+    def get_calendar(self, actor, filters=None):
+        filters = filters if isinstance(filters, dict) else {}
+        if actor is None:
+            raise ServiceError("Autenticação necessária", 401)
+        role = user_role(actor)
+        records = self.repository.get_all("agendamentos")
+
+        allowed_doctor_id = None
+        allowed_patient_id = None
+        if role == "medico":
+            doctor = next(
+                (
+                    item
+                    for item in self.repository.get_all("medicos")
+                    if str(item.get("usuarioId", item.get("id")))
+                    == str(actor.get("id"))
+                ),
+                None,
+            )
+            if doctor is None:
+                raise ServiceError("Perfil profissional não encontrado", 404)
+            allowed_doctor_id = as_id(doctor.get("id"))
+            records = [
+                record
+                for record in records
+                if str(as_id(record.get("medicoId", record.get("medico_id"))))
+                == str(allowed_doctor_id)
+            ]
+        elif role == "paciente":
+            patient = next(
+                (
+                    item
+                    for item in self.repository.get_all("pacientes")
+                    if str(item.get("usuarioId")) == str(actor.get("id"))
+                ),
+                None,
+            )
+            if patient is None:
+                raise ServiceError("Perfil de paciente não encontrado", 404)
+            allowed_patient_id = as_id(patient.get("id"))
+            records = [
+                record
+                for record in records
+                if str(as_id(record.get("pacienteId", record.get("paciente_id"))))
+                == str(allowed_patient_id)
+            ]
+        elif not is_admin(actor):
+            raise ServiceError("Acesso não autorizado", 403)
+
+        data_from = str(
+            filters.get("dataInicial")
+            or filters.get("from")
+            or ""
+        ).strip()
+        data_to = str(
+            filters.get("dataFinal")
+            or filters.get("to")
+            or ""
+        ).strip()
+        doctor_filter = filters.get("medicoId", filters.get("doctorId"))
+        clinic_filter = filters.get("clinicaId", filters.get("clinicId"))
+        status_filter = str(filters.get("status") or "").strip().casefold()
+        specialty_filter = str(filters.get("especialidade") or "").strip()
+        modality_filter = str(filters.get("modalidade") or "").strip().casefold()
+        include_demo = str(filters.get("incluirDemonstracao", "false")).lower() in {
+            "true",
+            "1",
+            "yes",
+        }
+
+        doctors_by_id = {
+            str(as_id(item.get("id"))): item
+            for item in self.repository.get_all("medicos")
+        }
+        clinics_by_id = {
+            str(as_id(item.get("id"))): item
+            for item in self.repository.get_all("clinicas")
+        }
+        patients_by_id = {
+            str(as_id(item.get("id"))): item
+            for item in self.repository.get_all("pacientes")
+        }
+
+        events = []
+        for record in records:
+            is_demo = (
+                record.get("isDemo") is True
+                or str(record.get("dataOrigin", "")).casefold() == "demo"
+            )
+            if is_demo and not include_demo:
+                continue
+            if doctor_filter and str(
+                as_id(record.get("medicoId", record.get("medico_id")))
+            ) != str(as_id(doctor_filter)):
+                continue
+            if clinic_filter and str(
+                as_id(record.get("clinicaId", record.get("clinica_id")))
+            ) != str(as_id(clinic_filter)):
+                continue
+            appointment_date = str(record.get("data", "")).strip()
+            if data_from and appointment_date < data_from:
+                continue
+            if data_to and appointment_date > data_to:
+                continue
+            status = str(record.get("status", "pendente_confirmacao")).casefold()
+            if status_filter and status != status_filter:
+                continue
+
+            doctor_id = as_id(record.get("medicoId", record.get("medico_id")))
+            doctor = doctors_by_id.get(str(doctor_id), {})
+            patient_id = as_id(record.get("pacienteId", record.get("paciente_id")))
+            patient = patients_by_id.get(str(patient_id), {})
+            clinic_id = as_id(record.get("clinicaId", record.get("clinica_id")))
+            clinic = clinics_by_id.get(str(clinic_id), {})
+            specialty = (
+                record.get("medicoEspecialidade")
+                or doctor.get("especialidade")
+                or ""
+            )
+            modality = str(record.get("modalidade", "presencial")).casefold()
+            if specialty_filter and normalize_text(specialty) != normalize_text(specialty_filter):
+                continue
+            if modality_filter and modality != modality_filter:
+                continue
+
+            event = normalize_appointment(record)
+            event.update(
+                {
+                    "profissionalNome": doctor.get("nome") or record.get("medicoNome"),
+                    "profissionalEspecialidade": specialty,
+                    "clinicaNome": (
+                        clinic.get("nome")
+                        or clinic.get("name")
+                        or record.get("clinicaNome")
+                    ),
+                    "pacienteNome": (
+                        patient.get("nome")
+                        or record.get("pacienteNome")
+                        if role in {"admin", "medico"}
+                        else None
+                    ),
+                    "modalidade": record.get("modalidade") or "presencial",
+                    "isDemo": is_demo,
+                    "dataOrigin": record.get("dataOrigin") or "real",
+                }
+            )
+            events.append(event)
+
+        events.sort(
+            key=lambda item: (
+                str(item.get("data", "")),
+                str(item.get("hora", "")),
+                str(item.get("profissionalNome", "")),
+            )
+        )
+
+        blocks = []
+        for doctor in (
+            [doctors_by_id[str(allowed_doctor_id)]]
+            if role == "medico" and allowed_doctor_id is not None
+            else (doctors_by_id.values() if role == "admin" else [])
+        ):
+            if not isinstance(doctor, dict):
+                continue
+            if is_admin(actor) and doctor_filter and str(
+                as_id(doctor.get("id"))
+            ) != str(as_id(doctor_filter)):
+                continue
+            agenda = doctor.get("agenda")
+            entries = []
+            if isinstance(agenda, dict):
+                entries = agenda.get("bloqueios", [])
+            elif isinstance(agenda, list):
+                entries = [
+                    block
+                    for item in agenda
+                    for block in (
+                        item.get("bloqueios", [])
+                        if isinstance(item, dict)
+                        else []
+                    )
+                ]
+            for block in entries:
+                if not isinstance(block, dict):
+                    continue
+                block_date = str(block.get("data", "")).strip()
+                if data_from and block_date and block_date < data_from:
+                    continue
+                if data_to and block_date and block_date > data_to:
+                    continue
+                blocks.append(
+                    {
+                        "id": block.get("id") or f"block-{doctor.get('id')}-{block_date}-{block.get('inicio')}-{block.get('fim')}",
+                        "medicoId": doctor.get("id"),
+                        "profissionalNome": doctor.get("nome"),
+                        "data": block_date,
+                        "inicio": block.get("inicio"),
+                        "fim": block.get("fim"),
+                        "motivo": block.get("motivo") or "Horário bloqueado",
+                        "isBlock": True,
+                        "isDemo": bool(
+                            doctor.get("isDemo") is True
+                            or str(doctor.get("dataOrigin", "")).casefold() == "demo"
+                        ),
+                    }
+                )
+
+        if role in {"paciente"}:
+            blocks = []
+
+        normalized_statuses = [
+            str(item.get("status", "pendente_confirmacao")).casefold()
+            for item in events
+        ]
+        summary = {
+            "total": len(events),
+            "pendentes": sum(
+                status in {"pendente_confirmacao", "pendente", "agendado"}
+                for status in normalized_statuses
+            ),
+            "confirmadas": sum(
+                status in {"confirmado", "confirmada"}
+                for status in normalized_statuses
+            ),
+            "canceladas": sum(
+                status in {"cancelado", "cancelada"}
+                for status in normalized_statuses
+            ),
+            "concluidas": sum(
+                status in {"concluido", "concluida"}
+                for status in normalized_statuses
+            ),
+            "demonstracao": sum(
+                bool(item.get("isDemo")) for item in events
+            ),
+            "bloqueios": len(blocks),
+        }
+        return {
+            "eventos": events,
+            "bloqueios": blocks,
+            "profissionais": (
+                [
+                    {
+                        "id": item.get("id"),
+                        "nome": item.get("nome"),
+                        "especialidade": item.get("especialidade"),
+                        "isDemo": item.get("isDemo") is True,
+                    }
+                    for item in doctors_by_id.values()
+                    if role in {"admin"}
+                    or str(as_id(item.get("id"))) == str(allowed_doctor_id)
+                ]
+                if role in {"admin", "medico"}
+                else []
+            ),
+            "clinicas": (
+                [
+                    {
+                        "id": item.get("id"),
+                        "nome": item.get("nome") or item.get("name"),
+                        "isDemo": item.get("isDemo") is True,
+                    }
+                    for item in clinics_by_id.values()
+                ]
+                if role == "admin"
+                else []
+            ),
+            "resumo": summary,
+            "periodo": {
+                "dataInicial": data_from or None,
+                "dataFinal": data_to or None,
+            },
+        }
+
+    def save_block(self, payload, actor=None):
+        if not isinstance(payload, dict):
+            raise ServiceError("Os dados do bloqueio devem ser um objeto JSON", 400)
+        if actor is None:
+            raise ServiceError("Autenticação necessária", 401)
+        role = user_role(actor)
+        if role not in {"medico", "admin"}:
+            raise ServiceError("Somente médicos e administradores podem bloquear horários", 403)
+
+        doctor_id = payload.get("medicoId", payload.get("doctorId"))
+        if role == "medico":
+            doctor = next(
+                (
+                    item
+                    for item in self.repository.get_all("medicos")
+                    if str(item.get("usuarioId", item.get("id")))
+                    == str(actor.get("id"))
+                ),
+                None,
+            )
+            if doctor is None:
+                raise ServiceError("Perfil profissional não encontrado", 404)
+            doctor_id = doctor.get("id")
+        if doctor_id is None:
+            raise ServiceError("Profissional é obrigatório", 400)
+        doctor = self._find_related("medicos", doctor_id)
+        if doctor is None:
+            raise ServiceError("Profissional não encontrado", 404)
+        if role == "medico" and str(
+            doctor.get("usuarioId", doctor.get("id"))
+        ) != str(actor.get("id")):
+            raise ServiceError("Acesso não autorizado", 403)
+
+        block_date = str(payload.get("data", "")).strip()
+        start = str(payload.get("inicio", "")).strip()
+        end = str(payload.get("fim", "")).strip()
+        self._validate_date_and_time(block_date, start)
+        if not TIME_PATTERN.fullmatch(end):
+            raise ServiceError("Horário final inválido; use HH:MM", 400)
+        if end <= start:
+            raise ServiceError("O horário final deve ser posterior ao horário inicial", 400)
+
+        agenda = doctor.get("agenda")
+        if not isinstance(agenda, dict):
+            agenda = {}
+        else:
+            agenda = dict(agenda)
+        existing_blocks = agenda.get("bloqueios")
+        if not isinstance(existing_blocks, list):
+            existing_blocks = []
+        numeric_ids = [
+            item.get("id")
+            for item in existing_blocks
+            if isinstance(item.get("id"), int)
+        ]
+        block = {
+            "id": max(numeric_ids, default=0) + 1,
+            "data": block_date,
+            "inicio": start,
+            "fim": end,
+            "motivo": str(payload.get("motivo", "Horário bloqueado")).strip()
+            or "Horário bloqueado",
+            "criadoPor": actor.get("id"),
+            "criadoEm": datetime.now(timezone.utc).isoformat(),
+        }
+        agenda["bloqueios"] = [*existing_blocks, block]
+        doctor["agenda"] = agenda
+        self.repository.replace("medicos", doctor)
+
+        notification_doctor_id = doctor.get("usuarioId") or doctor.get("id")
+        if not is_admin(actor) or payload.get("notificar", True):
+            numeric_notifications = [
+                item.get("id")
+                for item in self.repository.get_all("notificacoes")
+                if isinstance(item.get("id"), int)
+            ]
+            self.repository.insert(
+                "notificacoes",
+                {
+                    "id": max(numeric_notifications, default=0) + 1,
+                    "usuarioId": notification_doctor_id,
+                    "tipo": "bloqueio",
+                    "titulo": "Horário bloqueado",
+                    "mensagem": (
+                        f"{doctor.get('nome')} teve o horário {start} às {end} "
+                        f"bloqueado em {block_date}."
+                    ),
+                    "referenciaTipo": "agenda",
+                    "referenciaId": doctor.get("id"),
+                    "lida": False,
+                    "lidaEm": None,
+                    "criadoEm": datetime.now(timezone.utc).isoformat(),
+                    "idempotenciaChave": (
+                        f"agenda-block:{doctor.get('id')}:{block_date}:"
+                        f"{start}:{end}"
+                    ),
+                },
+            )
+        return {
+            "mensagem": "Horário bloqueado com sucesso",
+            "bloqueio": block,
+        }
+
     def list_appointments(self):
         return [
             normalize_appointment(item)
@@ -282,6 +659,14 @@ class AppointmentService:
             appointment["triagemId"] = triage_id
             appointment["triagem_id"] = triage_id
 
+        if is_admin(actor) and existing is not None:
+            self._record_admin_audit(
+                actor,
+                "atualizar_agendamento",
+                existing,
+                appointment,
+            )
+
         if existing is None:
             numeric_ids = [
                 item.get("id")
@@ -318,6 +703,13 @@ class AppointmentService:
         doctor,
         clinic_id,
     ):
+        if (
+            appointment.get("isDemo") is True
+            or str(appointment.get("dataOrigin", "")).casefold() == "demo"
+            or patient.get("isDemo") is True
+            or doctor.get("isDemo") is True
+        ):
+            return
         appointment_id = appointment.get("id")
         date = appointment.get("data")
         hour = appointment.get("hora", appointment.get("horario"))
@@ -449,6 +841,31 @@ class AppointmentService:
                 },
             )
 
+    def _record_admin_audit(self, actor, action, before, after):
+        numeric_ids = [
+            item.get("id")
+            for item in self.repository.get_all("logs")
+            if isinstance(item.get("id"), int)
+        ]
+        self.repository.insert(
+            "logs",
+            {
+                "id": max(numeric_ids, default=0) + 1,
+                "usuarioId": actor.get("id"),
+                "usuarioNome": actor.get("nome"),
+                "acao": action,
+                "entidadeTipo": "agendamento",
+                "entidadeId": after.get("id"),
+                "antes": normalize_appointment(before),
+                "depois": normalize_appointment(after),
+                "criadoEm": datetime.now(timezone.utc).isoformat(),
+                "isDemo": bool(
+                    after.get("isDemo") is True
+                    or before.get("isDemo") is True
+                ),
+            },
+        )
+
     def create_legacy_appointment(self, payload, actor=None):
         appointment, _ = self.save_appointment(payload, actor=actor)
         return appointment
@@ -477,6 +894,17 @@ class AppointmentService:
         if appointment is None:
             raise ServiceError("Agendamento não encontrado", 404)
         self._authorize_appointment(appointment, actor)
+        if is_admin(actor):
+            self._record_admin_audit(
+                actor,
+                "cancelar_agendamento",
+                appointment,
+                {
+                    **appointment,
+                    "status": "cancelado",
+                    "slotAtivo": False,
+                },
+            )
         self.repository.delete("agendamentos", appointment.get("id"))
         return {
             "mensagem": "Agendamento excluído",
