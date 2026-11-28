@@ -699,6 +699,24 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(doctor.get_json()['nome'], 'Dr. Altemar')
         self.assertEqual(doctor.get_json()['especialidade'], 'Pediatria')
 
+    def test_patient_cannot_create_confirmed_appointment_via_payload(self):
+        future_date = (date.today() + timedelta(days=30)).isoformat()
+        response = self.client.post(
+            "/api/agendamentos",
+            json={
+                "pacienteId": 3,
+                "medicoId": 4,
+                "data": future_date,
+                "hora": "09:00",
+                "status": "confirmada",
+            },
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.get_json()["status"],
+            "pendente_confirmacao",
+        )
+
     def test_appointment_pending_notifications_and_read_state(self):
         future_date = (date.today() + timedelta(days=30)).isoformat()
         created = self.client.post(

@@ -367,6 +367,14 @@ Pesos não aplicáveis são removidos e os restantes são normalizados. O campo
 `secao_recomendacao` separa melhor correspondência de outras opções compatíveis.
 Ausência de dados nunca gera pontuação de qualidade clínica ou reputação.
 
+Agendamentos novos são sempre persistidos como `pendente_confirmacao`,
+independentemente do campo `status` enviado pelo cliente. Atualizações de
+status exigem autorização do profissional, administrador ou regra de
+cancelamento do paciente. A chave `clientRequestId` evita duplicação apenas na
+criação; atualizações posteriores continuam sendo processadas pelo endpoint
+após o agendamento existir. Notificações são registradas em `notificacoes`,
+ordenadas por destinatário/data e protegidas por chave de idempotência do evento.
+
 ### Triagem conversacional
 
 O fluxo conversacional novo é separado da rota legada `POST /api/triagem`. Ele

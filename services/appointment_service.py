@@ -127,6 +127,8 @@ class AppointmentService:
             )
         )
         status = str(status).strip().casefold()
+        if existing is None:
+            status = "pendente_confirmacao"
         if existing is not None and actor is not None and not is_admin(actor):
             previous_status = str(
                 existing.get("status", "pendente_confirmacao")
