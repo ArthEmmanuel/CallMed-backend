@@ -5,6 +5,7 @@ from services.auth_service import AuthService
 from services.directory_service import DirectoryService
 from services.errors import ServiceError
 from services.matchmaking_service import MatchmakingService
+from services.notification_service import NotificationService
 from services.user_service import UserService
 
 
@@ -16,12 +17,14 @@ class ApiController:
         appointments: AppointmentService,
         matchmaking: MatchmakingService,
         auth: AuthService,
+        notifications: NotificationService,
     ):
         self.users = users
         self.directory = directory
         self.appointments = appointments
         self.matchmaking = matchmaking
         self.auth = auth
+        self.notifications = notifications
 
     @staticmethod
     def health():
@@ -102,6 +105,19 @@ class ApiController:
                 g.authenticated_user,
             )
         ), 200
+
+    def accessibility_preferences(self):
+        actor = g.authenticated_user
+        if request.method == "GET":
+            return jsonify(
+                self.directory.get_accessibility_preferences(actor)
+            )
+        return jsonify(
+            self.directory.save_accessibility_preferences(
+                self._payload(),
+                actor,
+            )
+        )
 
     def doctors_collection(self):
         if request.method == "GET":
@@ -241,6 +257,9 @@ class ApiController:
             g.authenticated_user,
         )
         return jsonify(record), status
+
+    def public_specialties_catalog(self):
+        return jsonify(self.directory.list_active_specialties())
 
     def specialty_by_id(self, specialty_id):
         actor = g.authenticated_user
@@ -384,33 +403,91 @@ class ApiController:
             )
         )
 
+    def notifications_collection(self):
+        if request.method == "GET":
+            return jsonify(
+                self.notifications.list_notifications(g.authenticated_user)
+            )
+        if request.method == "PUT":
+            return jsonify(
+                self.notifications.mark_all_read(g.authenticated_user)
+            )
+        raise ServiceError("Método não permitido", 405)
+
+    def notifications_unread(self):
+        return jsonify(
+            self.notifications.unread_count(g.authenticated_user)
+        )
+
+    def notification_by_id(self, notification_id):
+        if request.method == "PATCH":
+            return jsonify(
+                self.notifications.mark_read(
+                    notification_id, g.authenticated_user
+                )
+            )
+        raise ServiceError("Método não permitido", 405)
+
     def matchmaking_result(self, triage=False):
         payload = self._payload()
         patient_id = payload.get("paciente_id", payload.get("pacienteId"))
-        need_value = payload.get("necessidade", "")
+        need_value = payload.get(
+            "necessidade",
+            payload.get("texto", payload.get("query", "")),
+        )
         need = need_value.strip() if isinstance(need_value, str) else ""
         triage_id = payload.get("triagemId", payload.get("triageId"))
         if triage_id is not None and not isinstance(triage_id, str):
             raise ServiceError("triagemId inválido", 400)
+        if triage and triage_id is None:
+            raise ServiceError(
+                "Conclua a pré-triagem em /api/triagem/conversas antes de buscar profissionais",
+                400,
+            )
         if not patient_id and not triage_id:
             return jsonify({"erro": "paciente_id é obrigatório"}), 400
-        if not need and not triage_id:
-            return jsonify({"erro": "necessidade é obrigatória"}), 400
+        doctor_name = payload.get("medico", payload.get("profissional"))
+        clinic = payload.get("clinica")
+        clinic_id = payload.get("clinicaId", payload.get("clinicId"))
+        location = payload.get("localizacao", payload.get("cidade"))
+        modality = payload.get("modalidade")
+        period = payload.get("periodo", payload.get("periodoHorario"))
+        if not any(
+            (
+                need,
+                doctor_name,
+                clinic,
+                clinic_id,
+                location,
+                modality,
+                period,
+                payload.get("data"),
+                payload.get("especialidade"),
+                triage_id,
+            )
+        ):
+            return jsonify({"erro": "Informe médico, especialidade, clínica ou localização"}), 400
 
-        symptoms = (
-            payload.get("sintomas", [])
-            if triage
-            else payload.get("sintomas", payload.get("sintoma", []))
-        )
+        symptoms = payload.get("sintomas", payload.get("sintoma", []))
         result = self.matchmaking.build_response(
             patient_id,
             need,
             symptoms,
-            None if triage else payload.get("data"),
-            None if triage else payload.get("hora"),
+            payload.get("data"),
+            payload.get("hora"),
             actor=g.authenticated_user,
             triage_id=triage_id,
             specialty=payload.get("especialidade"),
+            doctor_name=doctor_name,
+            clinic=clinic,
+            clinic_id=clinic_id,
+            location=location,
+            modality=modality,
+            period=period,
+            page=payload.get("pagina", payload.get("page", 1)),
+            page_size=payload.get("porPagina", payload.get("pageSize", 20)),
+            sort_by=payload.get("ordenacao", payload.get("sort", "relevance")),
+            mode=payload.get("modo"),
         )
         return jsonify(result), 200
 
@@ -420,4 +497,12 @@ class ApiController:
         )
         date = request.args.get("data")
         hours = request.args.getlist("hora")
-        return jsonify(self.appointments.get_availability(doctor_id, date, hours))
+        clinic_id = request.args.get("clinicaId")
+        return jsonify(
+            self.appointments.get_availability(
+                doctor_id,
+                date,
+                hours or None,
+                clinic_id=clinic_id,
+            )
+        )

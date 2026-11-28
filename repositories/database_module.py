@@ -19,6 +19,7 @@ COLLECTION_NAMES = (
     "configuracoes_usuario",
     "logs",
     "triagens",
+    "notificacoes",
 )
 
 

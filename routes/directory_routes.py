@@ -54,6 +54,12 @@ def create_directory_blueprint(controller):
         methods=["GET", "POST"],
     )
     blueprint.add_url_rule(
+        "/api/catalogo/especialidades",
+        "public_specialties_catalog",
+        controller.public_specialties_catalog,
+        methods=["GET"],
+    )
+    blueprint.add_url_rule(
         "/api/especialidades/<string:specialty_id>",
         "specialty_by_id",
         token_required(controller.specialty_by_id),

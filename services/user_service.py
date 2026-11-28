@@ -1,5 +1,6 @@
 import hmac
 import re
+import unicodedata
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -119,17 +120,31 @@ class UserService:
             }
         elif role == "clinica" and clinic_role == "medico":
             profile_collection = "medicos"
+            specialty = self._required_text(
+                normalized.get("especialidade"), "Especialidade"
+            )
+            specialty_key = self._normalize_specialty(specialty)
+            registered = any(
+                self._normalize_specialty(
+                    item.get("nome") or item.get("name") or item.get("especialidade")
+                ) == specialty_key
+                and str(item.get("status", "ativo")).strip().casefold() == "ativo"
+                for item in self.repository.get_all("especialidades")
+            )
+            if not registered:
+                raise ServiceError(
+                    "A especialidade precisa existir no catálogo ativo", 400
+                )
             profile = {
                 "id": self._next_numeric_id(profile_collection),
                 "usuarioId": user["id"],
                 "nome": name,
                 "email": email,
                 "telefone": "",
-                "especialidade": self._required_text(
-                    normalized.get("especialidade"), "Especialidade"
-                ),
+                "especialidade": specialty,
                 "crm": self._required_text(normalized.get("crm"), "CRM"),
-                "status": "ativo",
+                "crmValidado": False,
+                "status": "pendente_validacao",
             }
         if profile_collection:
             try:
@@ -198,7 +213,7 @@ class UserService:
             "nome": name,
             "email": email,
             "senha": generate_password_hash(password),
-            "tipo": "clinica",
+            "tipo": "admin",
             "tipoClinica": "admin",
         }
         self.repository.insert("usuarios", admin)
@@ -325,6 +340,14 @@ class UserService:
             and not isinstance(record.get("id"), bool)
         ]
         return max(ids, default=0) + 1
+
+    @staticmethod
+    def _normalize_specialty(value):
+        normalized = unicodedata.normalize("NFKD", str(value or "").casefold())
+        return "".join(
+            character for character in normalized
+            if not unicodedata.combining(character)
+        ).strip()
 
     @staticmethod
     def _validated_email(value):

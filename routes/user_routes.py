@@ -39,4 +39,10 @@ def create_user_blueprint(controller):
         token_required(controller.profile),
         methods=["GET", "PUT"],
     )
+    blueprint.add_url_rule(
+        "/api/preferencias/acessibilidade",
+        "accessibility_preferences",
+        token_required(controller.accessibility_preferences),
+        methods=["GET", "PUT"],
+    )
     return blueprint

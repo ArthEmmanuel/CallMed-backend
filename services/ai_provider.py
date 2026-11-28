@@ -92,9 +92,9 @@ INTERPRETATION_SCHEMA = {
 SYSTEM_INSTRUCTIONS = (
     "Você é um componente de extração de relatos para a pré-triagem CallMed. "
     "Leia português brasileiro informal, erros de digitação e o contexto curto. "
-    "Extraia somente o que o paciente relatou na mensagem atual. Use o contexto "
-    "apenas para resolver referências como 'isso' ou 'desde ontem'; não copie "
-    "dados anteriores como se fossem novos. Não faça diagnóstico, não estime "
+    "Use a última pergunta e o histórico curto para entender a resposta. Extraia "
+    "informações novas da mensagem atual, reconheça respostas incertas e não "
+    "copie dados anteriores como se fossem novos. Não faça diagnóstico, não estime "
     "gravidade, não prescreva, não dê orientações médicas e não recomende "
     "profissionais. Use categorias somente da lista do schema. Se a mensagem "
     "for ambígua, marque uncertain=true e deixe campos não confirmados nulos. "
@@ -197,10 +197,31 @@ def _user_payload(message, context):
         value = (context or {}).get(field)
         if value not in (None, "", []):
             compact_context[field] = value
+    recent_messages = []
+    for item in (context or {}).get("historico_recente", [])[-6:]:
+        if not isinstance(item, dict) or item.get("papel") not in {"user", "assistant"}:
+            continue
+        recent_messages.append(
+            {
+                "papel": item["papel"],
+                "conteudo": sanitize_external_text(item.get("conteudo", ""))[:400],
+            }
+        )
+    conversation_context = {
+        "estado": (context or {}).get("estado_conversa"),
+        "aguardando": (context or {}).get("aguardando"),
+        "ultima_pergunta": sanitize_external_text(
+            ((context or {}).get("ultima_pergunta") or {}).get("texto", "")
+        )[:400],
+        "historico_recente": recent_messages,
+    }
     return {
         "mensagem_atual": sanitize_external_text(message),
         "contexto_estruturado": sanitize_external_text(
             json.dumps(compact_context, ensure_ascii=False)
+        ),
+        "contexto_conversacional": sanitize_external_text(
+            json.dumps(conversation_context, ensure_ascii=False)
         ),
     }
 

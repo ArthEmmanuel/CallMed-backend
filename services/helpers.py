@@ -12,16 +12,60 @@ def normalize_text(value):
 
 
 def deduplicate_demo_doctors(doctors):
-    seen_demo_crms = set()
+    """Hide demo profiles and collapse repeated rows by the persisted ID."""
     result = []
+    by_id = {}
     for doctor in doctors:
-        crm = str(doctor.get("crm", "")).strip().casefold()
-        if crm.startswith("demo-crm-"):
-            if crm in seen_demo_crms:
-                continue
-            seen_demo_crms.add(crm)
-        result.append(doctor)
+        if not isinstance(doctor, dict) or is_demo_professional(doctor):
+            continue
+        record_id = doctor.get("id")
+        if record_id is None:
+            continue
+        key = str(as_id(record_id))
+        if key not in by_id:
+            by_id[key] = dict(doctor)
+            result.append(by_id[key])
+            continue
+
+        existing = by_id[key]
+        for field in ("especialidades", "clinicas", "clinicaIds", "especialidadeIds"):
+            values = []
+            for value in (existing.get(field), doctor.get(field)):
+                values.extend(value if isinstance(value, list) else [value] if value else [])
+            if values:
+                unique = []
+                seen = set()
+                for value in values:
+                    marker = str(value.get("id", value.get("nome", value))) if isinstance(value, dict) else str(value)
+                    if marker not in seen:
+                        seen.add(marker)
+                        unique.append(value)
+                existing[field] = unique
     return result
+
+
+def is_demo_professional(doctor):
+    if not isinstance(doctor, dict):
+        return True
+    if doctor.get("isDemo") is True or doctor.get("demo") is True:
+        return True
+    markers = (
+        doctor.get("crm"),
+        doctor.get("nome"),
+        doctor.get("email"),
+        doctor.get("origem"),
+    )
+    normalized = [str(value or "").strip().casefold() for value in markers]
+    return any(
+        value.startswith("demo-")
+        or "crm demo" in value
+        or "demo-crm" in value
+        or "exemplo" in value
+        or value.endswith("@example.com")
+        or value.endswith("@example.test")
+        or value == "demo"
+        for value in normalized
+    )
 
 
 def owns_profile(profile, actor):
@@ -44,6 +88,11 @@ def sanitize_user(user):
     response = dict(user)
     for field in ("senha", "password", "passwordHash", "_id", "token"):
         response.pop(field, None)
+    if (
+        str(response.get("tipo", "")).casefold() == "admin"
+        or str(response.get("tipoClinica", "")).casefold() == "admin"
+    ):
+        response["tipo"] = "admin"
     return response
 
 
@@ -122,6 +171,8 @@ def merge_profile(user, paciente=None):
 
 def normalize_appointment(appointment):
     item = dict(appointment)
+    for internal_field in ("slotLocks", "slotKey", "slotAtivo"):
+        item.pop(internal_field, None)
     aliases = {
         "pacienteId": "paciente_id",
         "medicoId": "medico_id",

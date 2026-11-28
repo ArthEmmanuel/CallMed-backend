@@ -9,6 +9,7 @@ from repositories.database_module import load_database_module
 from routes import (
     create_appointment_blueprint,
     create_directory_blueprint,
+    create_notification_blueprint,
     create_recommendation_blueprint,
     create_system_blueprint,
     create_triage_blueprint,
@@ -20,6 +21,7 @@ from services import (
     AuthService,
     DirectoryService,
     MatchmakingService,
+    NotificationService,
     TriageService,
     UserService,
 )
@@ -56,6 +58,7 @@ def create_app(config_overrides=None, repository=None):
         )
     )
     appointments = AppointmentService(data_repository)
+    notifications = NotificationService(data_repository)
     users = UserService(data_repository)
     auth = AuthService(
         users,
@@ -69,6 +72,7 @@ def create_app(config_overrides=None, repository=None):
         appointments=appointments,
         matchmaking=MatchmakingService(data_repository, appointments),
         auth=auth,
+        notifications=notifications,
     )
     triage_controller = TriageController(
         TriageService(
@@ -81,6 +85,7 @@ def create_app(config_overrides=None, repository=None):
     app.register_blueprint(create_user_blueprint(controller))
     app.register_blueprint(create_directory_blueprint(controller))
     app.register_blueprint(create_appointment_blueprint(controller))
+    app.register_blueprint(create_notification_blueprint(controller))
     app.register_blueprint(create_recommendation_blueprint(controller))
     app.register_blueprint(create_triage_blueprint(triage_controller))
     if app.config["DEMO_LOGIN_ENABLED"]:

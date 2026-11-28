@@ -2,7 +2,7 @@ import re
 import unicodedata
 
 
-RULES_VERSION = "draft-2"
+RULES_VERSION = "draft-3"
 SOURCES_REVIEWED_ON = "2026-11-27"
 
 SOURCES = {
@@ -23,7 +23,7 @@ CATEGORY_KEYWORDS = {
         "dor abdominal", "dor na barriga", "barriga doendo", "barriga doi",
         "estomago doendo", "nausea", "enjoado", "enjoada",
         "vontade de vomitar", "vomito", "diarreia", "prisao de ventre",
-        "azia", "estomago",
+        "azia", "estomago", "vesicula", "vesicula biliar",
     ),
     "neurologico": (
         "dor de cabeca", "enxaqueca", "tontura", "formigamento",
@@ -67,6 +67,7 @@ CATEGORY_KEYWORDS = {
     "fadiga": ("cansaco", "cansado", "cansada", "fadiga", "sem energia"),
     "dor": (
         "dor", "dores", "doendo", "dolorido", "dolorida", "queimacao", "queimando",
+        "colica", "colicas",
     ),
 }
 
@@ -91,28 +92,14 @@ FOLLOW_UP_FIELDS = {
 }
 
 QUESTIONS = {
-    "localizacao": "Em que parte do corpo você sente isso?",
-    "frequencia": (
-        "Isso acontece o tempo todo ou aparece e desaparece? Com que frequência?"
-    ),
-    "circunstancias": (
-        "Em que situação isso aparece ou piora? Por exemplo, ao caminhar ou "
-        "durante alguma atividade."
-    ),
-    "duracao": "Há quanto tempo isso começou? Pode dizer um período aproximado.",
-    "intensidade": (
-        "Como você percebe a intensidade: leve, moderada ou intensa? "
-        "Se preferir, pode usar uma escala de 0 a 10."
-    ),
-    "evolucao": "Desde que começou, está melhorando, piorando ou continua igual?",
-    "associados": (
-        "Além da queixa principal, que outros sintomas percebeu? "
-        "Você também pode responder “nenhum” ou “não sei”."
-    ),
-    "impacto": (
-        "Isso está atrapalhando o sono, a alimentação ou suas atividades? "
-        "O que está mais afetado?"
-    ),
+    "localizacao": "Em que parte do corpo você sente a dor?",
+    "frequencia": "Essa dor aparece e passa ou fica o tempo todo?",
+    "circunstancias": "Você percebe alguma situação que faz a dor aparecer ou piorar?",
+    "duracao": "Faz quanto tempo que você está sentindo isso? Pode ser aproximado.",
+    "intensidade": "Como você descreveria a intensidade: leve, moderada ou forte?",
+    "evolucao": "Desde que começou, melhorou, piorou ou continua igual?",
+    "associados": "Além disso, percebeu outro sintoma? Pode me contar qual.",
+    "impacto": "Isso tem atrapalhado alguma atividade do seu dia?",
 }
 
 SPECIALTY_RULES = {
@@ -130,7 +117,26 @@ SPECIALTY_RULES = {
     "saude_da_mulher": ("ginecologia",),
     "infantil": ("pediatria",),
     "dor": ("clinica medica", "clinica geral"),
-    "geral": ("clinica medica", "clinica geral"),
+    # A conversa sem um sintoma/categoria identificado não basta para sugerir
+    # uma especialidade. A busca tradicional continua disponível nesse caso.
+    "geral": (),
+}
+
+SPECIALTY_CATEGORY_LABELS = {
+    "otologico": "ouvido, nariz ou garganta",
+    "pele": "pele",
+    "musculoesqueletico": "articulações, músculos ou ossos",
+    "cardiovascular": "coração ou circulação",
+    "fadiga": "cansaço ou falta de energia",
+    "ocular": "olhos ou visão",
+    "digestivo": "sistema digestivo",
+    "urinario": "sistema urinário",
+    "neurologico": "cabeça, equilíbrio ou sensibilidade",
+    "respiratorio": "respiração",
+    "saude_mental": "saúde emocional",
+    "saude_da_mulher": "saúde da mulher",
+    "infantil": "saúde infantil",
+    "dor": "dor relatada",
 }
 
 TYPO_TOLERANT_TERMS = {
@@ -139,6 +145,7 @@ TYPO_TOLERANT_TERMS = {
     "enjoada", "embacada", "garganta", "joelho", "latejando", "ouvido",
     "palpitacao", "palpitacoes", "rapido", "respirar", "tossindo", "vista",
     "visao", "vomitar", "queimacao", "arranhando", "estomago", "testa",
+    "vesicula", "colica", "febre",
 }
 
 COMMON_TYPO_CORRECTIONS = {
@@ -146,6 +153,11 @@ COMMON_TYPO_CORRECTIONS = {
     "doeno": "doendo",
     "embassada": "embacada",
     "embassado": "embacado",
+    "visucula": "vesicula",
+    "visicula": "vesicula",
+    "vesicua": "vesicula",
+    "aco": "acho",
+    "cansaso": "cansaco",
 }
 
 CONTEXTUAL_CATEGORY_RULES = {
@@ -205,7 +217,8 @@ URGENT_RULES = (
         "signals": (
             "nao consigo respirar", "nao consegue respirar",
             "dificuldade intensa para respirar",
-            "dificuldade grave para respirar", "estou sufocando",
+            "dificuldade grave para respirar", "falta de ar intensa",
+            "falta de ar grave", "estou sufocando",
             "labios azulados", "labios arroxeados",
         ),
     },
@@ -274,13 +287,40 @@ URGENT_RESPONSE = (
 )
 
 SAFETY_SCREEN_QUESTION = (
-    "Antes de continuar: você está com algum sinal grave agora, como dor ou "
-    "pressão no peito junto com falta de ar, dificuldade intensa para respirar, "
-    "fraqueza súbita de um lado ou alteração súbita da fala, desmaio, convulsão, "
-    "sangramento intenso, inchaço na boca ou garganta com dificuldade para "
-    "respirar, ou risco imediato de se ferir? Responda sim ou não; se sim, "
-    "diga qual."
+    "Além dessa queixa, há algum sinal grave acontecendo agora? Pode me contar "
+    "com suas palavras."
 )
+
+UNCERTAINTY_PHRASES = (
+    "acho que sim",
+    "acho que nao",
+    "acredito que sim",
+    "acredito que nao",
+    "talvez nao",
+    "talvez",
+    "mais ou menos",
+    "nao tenho certeza",
+    "nao sei",
+    "um pouco",
+    "pode ser",
+    "nao muito",
+)
+
+
+def classify_reply(value):
+    """Classify a natural-language reply without treating uncertainty as yes."""
+    normalized = normalize_symptom_text(value)
+    if any(_phrase_occurs(normalized, phrase) for phrase in UNCERTAINTY_PHRASES):
+        return "uncertain"
+    if normalized in {"sim", "s", "yes", "tenho", "estou"} or normalized.startswith(
+        ("sim ", "tenho ", "estou ")
+    ):
+        return "affirmative"
+    if normalized in {"nao", "n", "no", "nenhum", "nenhuma", "nada"} or normalized.startswith(
+        ("nao ", "nenhum ", "nenhuma ", "nada ")
+    ):
+        return "negative"
+    return "free_text"
 
 
 def normalize_text(value):
@@ -405,6 +445,8 @@ def infer_fields(text):
     duration_patterns = (
         r"\b(?:ha|faz)\s+.{1,35}?\b(?:segundo|segundos|minuto|minutos|hora|horas|dia|dias|semana|semanas|mes|meses|ano|anos)\b",
         r"\b(?:desde ontem|desde hoje|desde esta manha|desde a semana passada)\b",
+        r"\b(?:desde|faz|ha|tem)\s+(?:uns?\s+)?(?:\d+\s+)?(?:segundos?|minutos?|horas?|dias?|semanas?|meses?|anos?)\b",
+        r"\buns?\s+(?:poucos?\s+)?(?:dias?|semanas?|meses?)\b",
     )
     for pattern in duration_patterns:
         match = re.search(pattern, normalized)
@@ -433,7 +475,9 @@ def infer_fields(text):
     if intensity:
         fields["intensidade"] = intensity.group(1) + "/10"
     else:
-        for value in ("leve", "moderada", "moderado", "intensa", "intenso"):
+        for value in (
+            "leve", "moderada", "moderado", "intensa", "intenso", "forte", "fortes"
+        ):
             if _phrase_occurs(normalized, value):
                 fields["intensidade"] = value
                 break
@@ -454,8 +498,8 @@ def infer_fields(text):
     location_terms = (
         "cabeca", "peito", "barriga", "abdomen", "ouvido", "garganta",
         "nariz", "olho", "visao", "vista", "testa", "costas", "coluna",
-        "joelho", "ombro", "braco", "perna", "mao", "pe", "pele",
-        "articulacao", "coracao", "estomago",
+        "joelho", "ombro", "braco", "perna", "mao", "pe", "pele", "vesicula",
+        "articulacao", "coracao", "estomago", "vesicula",
     )
     locations = [
         term for term in location_terms
@@ -478,7 +522,7 @@ def infer_fields(text):
             break
 
     body_locations = {
-        "abdomen", "braco", "barriga", "cabeca", "coluna", "garganta",
+        "abdomen", "braco", "barriga", "cabeca", "coluna", "garganta", "vesicula",
         "joelho", "mao", "nariz", "olho", "ombro", "ouvido", "pe",
         "pele", "perna", "peito",
     }
@@ -519,6 +563,7 @@ def infer_fields(text):
 
 
 def suggest_registered_specialties(categories, catalog, doctors):
+    del doctors  # Specialties must come from the maintained catalog.
     registered = []
     for record in catalog:
         if normalize_text(record.get("status", "ativo")) != "ativo":
@@ -530,30 +575,63 @@ def suggest_registered_specialties(categories, catalog, doctors):
         )
         if isinstance(name, str) and name.strip():
             registered.append(name.strip())
-    for doctor in doctors:
-        if normalize_text(doctor.get("status", "ativo")) != "ativo":
-            continue
-        name = doctor.get("especialidade")
-        if isinstance(name, str) and name.strip():
-            registered.append(name.strip())
 
-    unique_registered = list(dict.fromkeys(registered))
+    unique_registered = []
+    registered_keys = set()
+    for name in registered:
+        key = _normalize_specialty_name(name)
+        if key and key not in registered_keys:
+            registered_keys.add(key)
+            unique_registered.append(name)
     suggestions = []
+    matched_categories = {}
     for category in categories:
         aliases = SPECIALTY_RULES.get(category, ())
         for registered_name in unique_registered:
-            normalized_name = normalize_text(registered_name)
+            normalized_name = _normalize_specialty_name(registered_name)
             if any(
-                normalized_name == normalize_text(alias)
+                normalized_name == _normalize_specialty_name(alias)
                 for alias in aliases
             ):
                 if registered_name not in suggestions:
                     suggestions.append(registered_name)
+                matched_categories.setdefault(registered_name, []).append(category)
+
+    explanations = []
+    for name in suggestions:
+        matched = list(dict.fromkeys(matched_categories.get(name, [])))
+        labels = [
+            SPECIALTY_CATEGORY_LABELS[category]
+            for category in matched
+            if category in SPECIALTY_CATEGORY_LABELS
+        ]
+        explanations.append(
+            {
+                "especialidade": name,
+                "categorias": matched,
+                "justificativa": (
+                    "O relato menciona "
+                    + ", ".join(labels)
+                    + ". Essa especialidade pode avaliar queixas dessa área; "
+                    "a associação é preliminar e não é um diagnóstico."
+                ),
+            }
+        )
 
     return {
         "sugeridas_preliminarmente": suggestions,
+        "justificativas": explanations,
         "cadastradas_no_sistema": unique_registered,
         "regra": RULES_VERSION,
         "estado_validacao_clinica": "requer_revisao_profissional",
         "fontes_oficiais_consultadas_em": SOURCES_REVIEWED_ON,
     }
+
+
+def _normalize_specialty_name(value):
+    normalized = unicodedata.normalize("NFKD", str(value or "").casefold())
+    return "".join(
+        character
+        for character in normalized
+        if not unicodedata.combining(character)
+    ).strip()

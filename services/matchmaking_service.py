@@ -1,14 +1,14 @@
 from datetime import datetime, timezone
-import re
 import unicodedata
 
 from repositories.data_repository import DataRepository
-from services.authorization import is_admin, user_role
 from services.appointment_service import AppointmentService
+from services.authorization import is_admin, user_role
 from services.errors import ServiceError
 from services.helpers import (
     as_id,
     deduplicate_demo_doctors,
+    is_demo_professional,
     normalize_text,
     owns_profile,
 )
@@ -19,86 +19,13 @@ from services.triage_rules import (
 )
 
 
-MATCH_SPECIALTY_RULES = {
-    "cardiologia": [
-        "cardiologia",
-        "coracao",
-        "pressao",
-        "dor no peito",
-        "palpitacao",
-        "palpitacoes",
-        "falta de ar",
-        "arritmia",
-        "taquicardia",
-    ],
-    "dermatologia": ["dermatologia", "pele", "mancha", "coceira", "erupcao", "acne"],
-    "pediatria": ["pediatria", "crianca", "bebe", "infantil", "febre infantil"],
-    "ortopedia": [
-        "ortopedia",
-        "osso",
-        "fratura",
-        "joelho",
-        "coluna",
-        "ombro",
-        "entorse",
-    ],
-    "oftalmologia": [
-        "oftalmologia",
-        "olho",
-        "visao",
-        "miopia",
-        "vista",
-        "conjuntivite",
-    ],
-    "psiquiatria": ["psiquiatria", "ansiedade", "depressao", "estresse", "insonia"],
-    "ginecologia": ["ginecologia", "menstruacao", "gravidez", "gestacao"],
-    "otorrinolaringologia": [
-        "otorrino",
-        "garganta",
-        "nariz",
-        "ouvido",
-        "sinusite",
-        "otite",
-    ],
-    "neurologia": [
-        "neurologia",
-        "dor de cabeca",
-        "enxaqueca",
-        "tontura",
-        "formigamento",
-    ],
-    "endocrinologia": ["endocrinologia", "diabetes", "hormonal", "tireoide"],
-    "urologia": ["urologia", "urina", "urinario", "rim", "prostata", "calculo renal"],
-    "alergologia": ["alergologia", "alergia", "asma", "rinite alergica", "dermatite"],
-    "nutrologia": [
-        "nutrologia",
-        "alimentacao",
-        "nutricao",
-        "peso",
-        "obesidade",
-        "dieta",
-    ],
-    "geriatria": ["geriatria", "idoso", "envelhecimento", "quedas", "memoria"],
-    "clinica geral": [
-        "febre",
-        "gripe",
-        "resfriado",
-        "dor",
-        "mal estar",
-        "cansaco",
-        "rotina",
-        "checkup",
-    ],
-}
-
-
 def _normalize_match_text(value):
-    normalized = normalize_text(value)
+    normalized = unicodedata.normalize("NFKD", str(value or "").casefold())
     return "".join(
         character
-        for character in unicodedata.normalize("NFKD", normalized)
+        for character in normalized
         if not unicodedata.combining(character)
-    )
+    ).strip()
 
 
 class MatchmakingService:
@@ -109,321 +36,863 @@ class MatchmakingService:
     def build_response(
         self,
         patient_id,
-        need,
+        need="",
         symptoms=None,
         date=None,
         hour=None,
         actor=None,
         triage_id=None,
         specialty=None,
+        doctor_name=None,
+        clinic=None,
+        clinic_id=None,
+        location=None,
+        modality=None,
+        period=None,
+        page=1,
+        page_size=20,
+        sort_by="relevance",
+        mode=None,
     ):
-        triage = None
-        triage_data = {}
         if triage_id == "":
             triage_id = None
-        if specialty is not None and not isinstance(specialty, str):
+        if clinic_id == "":
+            clinic_id = None
+        if mode not in (None, "pre_triagem", "busca_tradicional"):
+            raise ServiceError("Modo de busca inválido", 400)
+        if mode == "pre_triagem" and triage_id is None:
+            raise ServiceError("Informe uma pré-triagem concluída", 400)
+        if mode == "busca_tradicional" and triage_id is not None:
+            raise ServiceError(
+                "A busca tradicional não pode usar uma pré-triagem ao mesmo tempo",
+                400,
+            )
+        if specialty is not None and (
+            isinstance(specialty, bool) or not isinstance(specialty, (str, int))
+        ):
             raise ServiceError("A especialidade selecionada é inválida", 400)
-        if triage_id is not None:
-            triage = self.repository.get_by_id("triagens", triage_id)
-            if triage is None:
-                raise ServiceError("Pré-triagem não encontrada", 404)
-            if triage.get("estado") == "urgent_referral":
+        if specialty is not None:
+            specialty = str(specialty).strip()
+        for name, value in (
+            ("médico", doctor_name),
+            ("clínica", clinic),
+            ("localização", location),
+            ("modalidade", modality),
+        ):
+            if value is not None and not isinstance(value, str):
+                raise ServiceError(f"O filtro de {name} é inválido", 400)
+        if clinic_id is not None and (
+            isinstance(clinic_id, bool) or not isinstance(clinic_id, (str, int))
+        ):
+            raise ServiceError("O filtro de clínica é inválido", 400)
+        if not isinstance(page, int) or isinstance(page, bool) or page < 1:
+            raise ServiceError("A página solicitada é inválida", 400)
+        if (
+            not isinstance(page_size, int)
+            or isinstance(page_size, bool)
+            or not 1 <= page_size <= 50
+        ):
+            raise ServiceError("A quantidade de resultados por página é inválida", 400)
+        if sort_by not in ("relevance", "nome"):
+            raise ServiceError("A ordenação solicitada é inválida", 400)
+        if period not in (None, "", "manha", "tarde", "noite", "sem_preferencia"):
+            raise ServiceError("O período solicitado é inválido", 400)
+        if (date is None) != (hour is None) and hour is not None:
+            raise ServiceError(
+                "Informe a data junto com o horário para filtrar por um horário específico",
+                400,
+            )
+        if date is not None and not isinstance(date, str):
+            raise ServiceError("Data inválida", 400)
+        if hour is not None and not isinstance(hour, str):
+            raise ServiceError("Horário inválido", 400)
+
+        triage = self._load_triage(triage_id, patient_id, actor) if triage_id else None
+        if triage is not None:
+            triage_data = triage.get("dados") or {}
+            preferences = triage.get("preferencias") or {}
+            if date is None:
+                date = preferences.get("data_desejada")
+            if modality is None:
+                modality = preferences.get("modalidade")
+            if period is None:
+                period = preferences.get("periodo")
+            if triage_data.get("verificacao_seguranca") != "sem_sinal_grave_relatado":
                 raise ServiceError(
-                    "A pré-triagem indicou possível urgência. "
+                    "A checagem de segurança da pré-triagem precisa ser esclarecida antes da busca. "
                     + URGENT_RESPONSE,
                     409,
                 )
-            if triage.get("estado") != "pending_matchmaking":
-                raise ServiceError(
-                    "Conclua e confirme a pré-triagem antes de buscar "
-                    "profissionais",
-                    409,
+            need = triage_data.get("queixa_principal") or ""
+            symptoms = triage_data.get("sintomas_associados", [])
+            urgent_alerts = detect_urgent_signals(
+                " ".join(
+                    item for item in [need, *symptoms]
+                    if isinstance(item, str)
                 )
-            if actor and not is_admin(actor):
-                if (
-                    user_role(actor) != "paciente"
-                    or str(triage.get("usuarioId")) != str(actor.get("id"))
-                ):
-                    raise ServiceError("Acesso não autorizado", 403)
-            triage_patient_id = as_id(triage.get("pacienteId"))
-            if patient_id is not None and as_id(patient_id) != triage_patient_id:
-                raise ServiceError("Acesso não autorizado", 403)
-            patient_id = triage_patient_id
-            triage_data = triage.get("dados") or {}
-            need = triage_data.get("queixa_principal") or need
-            symptoms = [
-                triage_data.get("queixa_principal"),
-                *(
-                    triage_data.get("sintomas_associados")
-                    if isinstance(
-                        triage_data.get("sintomas_associados"), list
+            )
+            if urgent_alerts:
+                raise ServiceError(URGENT_RESPONSE, 409)
+        else:
+            if mode == "pre_triagem":
+                raise ServiceError("Pré-triagem não encontrada", 404)
+            if need or symptoms:
+                reported_text = " ".join(
+                    [need] + [item for item in (symptoms or []) if isinstance(item, str)]
+                )
+                if detect_urgent_signals(reported_text):
+                    raise ServiceError(URGENT_RESPONSE, 409)
+                raise ServiceError(
+                    "A busca tradicional aceita profissional, especialidade, clínica ou localização. Para relatar sintomas, inicie a pré-triagem.",
+                    400,
+                )
+            if not any(
+                str(value or "").strip()
+                for value in (
+                    specialty,
+                    doctor_name,
+                    clinic,
+                    clinic_id,
+                    location,
+                    modality,
+                    period,
+                    date,
+                )
+            ):
+                raise ServiceError(
+                    "Informe médico, especialidade, clínica ou localização para pesquisar",
+                    400,
+                )
+
+        patient = self._get_patient(patient_id, triage, actor)
+        catalog = self._active_specialty_catalog()
+        specialties_by_name = {
+            _normalize_match_text(self._specialty_name(item)): item
+            for item in catalog
+            if self._specialty_name(item)
+        }
+        specialties_by_id = {
+            str(item.get("id")): item
+            for item in catalog
+            if item.get("id") is not None
+        }
+        clinics = [
+            item for item in self.repository.get_all("clinicas")
+            if normalize_text(item.get("status", "ativo")) == "ativo"
+        ]
+        clinics_by_id = {
+            str(as_id(item.get("id"))): item
+            for item in clinics
+            if item.get("id") is not None
+        }
+        clinics_by_name = {}
+        ambiguous_clinic_names = set()
+        for item in clinics:
+            name = item.get("nome") or item.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            key = _normalize_match_text(name)
+            if key in clinics_by_name:
+                ambiguous_clinic_names.add(key)
+            else:
+                clinics_by_name[key] = item
+        for key in ambiguous_clinic_names:
+            clinics_by_name.pop(key, None)
+        selected_clinic = None
+        if clinic_id is not None:
+            selected_clinic = clinics_by_id.get(str(as_id(clinic_id)))
+            if selected_clinic is None:
+                raise ServiceError(
+                    "A clínica selecionada não está cadastrada ou ativa", 404
+                )
+
+        active_doctors = []
+        for doctor in deduplicate_demo_doctors(self.repository.get_all("medicos")):
+            if (
+                normalize_text(doctor.get("status")) != "ativo"
+                or not str(doctor.get("nome", "")).strip()
+                or doctor.get("id") is None
+                or is_demo_professional(doctor)
+            ):
+                continue
+            resolved = self._doctor_specialties(
+                doctor, specialties_by_name, specialties_by_id
+            )
+            if not resolved:
+                continue
+            doctor["_especialidadesCatalogo"] = resolved
+            doctor["_clinicasCatalogo"] = self._doctor_clinics(
+                doctor, clinics_by_id, clinics_by_name
+            )
+            active_doctors.append(doctor)
+
+        triage_result = None
+        specialty_candidates = []
+        if triage is not None:
+            suggestions = suggest_registered_specialties(
+                triage.get("dados", {}).get("categorias", ["geral"]),
+                catalog,
+                active_doctors,
+            )
+            all_suggestions = suggestions["sugeridas_preliminarmente"]
+            if specialty:
+                selected_key = _normalize_match_text(specialty)
+                selected = next(
+                    (name for name in all_suggestions
+                     if _normalize_match_text(name) == selected_key),
+                    None,
+                )
+                if selected is None:
+                    raise ServiceError(
+                        "Selecione uma especialidade sugerida e cadastrada para esta pré-triagem",
+                        400,
                     )
-                    else []
+                specialty_candidates = [selected]
+            triage_result = {
+                "id": triage.get("id"),
+                "realizada": True,
+                "estado": triage.get("estado"),
+                "sintomas": [
+                    item for item in [need, *(symptoms or [])]
+                    if isinstance(item, str) and item.strip()
+                ],
+                "especialidades_sugeridas": all_suggestions,
+                "justificativas": suggestions.get("justificativas", []),
+                "regra_recomendacao": suggestions.get("regra"),
+                "estado_validacao_clinica": suggestions.get(
+                    "estado_validacao_clinica"
                 ),
-            ]
-        elif specialty:
-            raise ServiceError(
-                "A especialidade selecionada exige uma pré-triagem",
-                400,
+                "fontes_oficiais_consultadas_em": suggestions.get(
+                    "fontes_oficiais_consultadas_em"
+                ),
+                "mensagem": (
+                    "As opções são preliminares e foram validadas no catálogo de especialidades."
+                    if all_suggestions
+                    else "Com as informações confirmadas, não encontrei uma especialidade relacionada no catálogo. Você pode usar a busca tradicional."
+                ),
+            }
+            triage["especialidades_sugeridas"] = suggestions
+            # A triagem apresenta possibilidades primeiro. A busca de médicos
+            # só ocorre depois que o paciente seleciona uma delas.
+            if not specialty:
+                self._persist_triage_search(triage, None, [])
+                return {
+                    "modo": "pre_triagem",
+                    "paciente": {"id": patient.get("id"), "nome": patient.get("nome")},
+                    "necessidade": need,
+                    "triagem": triage_result,
+                    "recomendacoes": [],
+                    "paginacao": {
+                        "pagina": 1,
+                        "por_pagina": page_size,
+                        "total": 0,
+                        "total_paginas": 0,
+                        "ordenacao": sort_by,
+                    },
+                }
+        else:
+            selected_name = None
+            if specialty and specialty.strip():
+                selected_name = self._validated_specialty_name(
+                    specialty, specialties_by_name, specialties_by_id
+                )
+                specialty = selected_name
+                specialty_candidates = [selected_name]
+
+        specialty_rank = {
+            _normalize_match_text(name): rank
+            for rank, name in enumerate(specialty_candidates)
+        }
+        query = "" if triage is not None else str(need or "").strip()
+        doctors = []
+        for doctor in active_doctors:
+            doctor_specialties = doctor["_especialidadesCatalogo"]
+            matching_specialty = next(
+                (name for name in specialty_candidates
+                 if any(_normalize_match_text(value) == _normalize_match_text(name)
+                        for value in doctor_specialties)),
+                None,
             )
+            if triage is not None and matching_specialty is None:
+                continue
+            if triage is None and specialty_candidates and matching_specialty is None:
+                continue
 
-        if not isinstance(need, str) or not need.strip():
-            raise ServiceError("necessidade é obrigatória", 400)
-        if (date is None) != (hour is None):
-            raise ServiceError(
-                "Informe a data e o horário juntos para verificar disponibilidade",
-                400,
+            doctor_clinics = doctor["_clinicasCatalogo"]
+            profile_values = self._profile_values(doctor, doctor_clinics, doctor_specialties)
+            doctor_modalities = self._doctor_modalities(doctor)
+            if doctor_name and not self._contains_filter(
+                doctor_name, [doctor.get("nome", "")]
+            ):
+                continue
+            if clinic and not self._contains_filter(
+                clinic, [item.get("nome", "") for item in doctor_clinics]
+            ):
+                continue
+            if selected_clinic and not any(
+                str(item.get("id")) == str(selected_clinic.get("id"))
+                for item in doctor_clinics
+            ):
+                continue
+            if location and not self._contains_filter(
+                location, self._locations(doctor, doctor_clinics)
+            ):
+                continue
+            if modality and not any(
+                _normalize_match_text(modality) == _normalize_match_text(item)
+                for item in doctor_modalities
+            ):
+                continue
+            if query and not self._contains_filter(query, profile_values):
+                continue
+
+            availability_checked = date is not None
+            available = None
+            matching_slots = []
+            availability_verified = False
+            if availability_checked:
+                availability = self.appointments.get_availability(
+                    doctor.get("id"),
+                    date,
+                    [hour] if hour else None,
+                )
+                availability_verified = bool(availability.get("verificada"))
+                matching_slots = [
+                    slot for slot in availability.get("horarios", [])
+                    if slot.get("disponivel")
+                ]
+                if period and period not in ("", "sem_preferencia"):
+                    matching_slots = [
+                        slot for slot in matching_slots
+                        if self._slot_matches_period(slot.get("hora"), period)
+                    ]
+                available = bool(matching_slots) if hour is None else bool(matching_slots)
+                if hour is not None and not available:
+                    continue
+
+            if triage is not None:
+                justification = next(
+                    (
+                        item.get("justificativa")
+                        for item in triage_result.get("justificativas", [])
+                        if _normalize_match_text(item.get("especialidade"))
+                        == _normalize_match_text(matching_specialty)
+                    ),
+                    "Atua na especialidade relacionada ao relato confirmado na pré-triagem.",
+                )
+                reason_type = "pre_triagem"
+            elif matching_specialty:
+                justification = (
+                    f"Este profissional está cadastrado em {matching_specialty}, "
+                    "a especialidade selecionada na busca."
+                )
+                reason_type = "especialidade"
+            elif doctor_name:
+                justification = "O nome deste profissional corresponde ao filtro informado."
+                reason_type = "medico"
+            elif clinic:
+                justification = "Este profissional atende na clínica localizada pelo filtro informado."
+                reason_type = "clinica"
+            elif location:
+                justification = "Este profissional atende na localização informada."
+                reason_type = "localizacao"
+            else:
+                justification = "Os dados cadastrados do profissional correspondem à sua busca."
+                reason_type = "busca_textual"
+
+            compatibility = self._compatibility(
+                doctor,
+                doctor_specialties,
+                doctor_clinics,
+                doctor_modalities,
+                matching_specialty,
+                triage_result,
+                modality,
+                location,
+                clinic_id,
+                selected_clinic,
+                period,
+                date,
+                available,
+                availability_verified,
             )
-        if date is not None:
-            if not isinstance(date, str) or not isinstance(hour, str):
-                raise ServiceError("Data ou horário inválido", 400)
-            date = date.strip()
-            hour = hour.strip()
-            if not date or not hour:
-                raise ServiceError("Data ou horário inválido", 400)
+            item = {
+                "id": doctor.get("id"),
+                "nome": doctor.get("nome"),
+                "especialidade": matching_specialty or doctor_specialties[0],
+                "especialidades": doctor_specialties,
+                "crm": self._validated_crm(doctor),
+                "correspondencia": {
+                    "especialidade": matching_specialty,
+                    "tipo": "exata" if matching_specialty else reason_type,
+                    "justificativa": justification,
+                },
+                "justificativa": justification,
+                "clinicas": doctor_clinics,
+                "disponibilidade": {
+                    "verificada": availability_verified,
+                    "data": date,
+                    "hora": hour,
+                    "disponivel": available,
+                },
+                "disponivel": available,
+                "prioridade": "especialidade_e_disponibilidade"
+                if availability_checked else "cadastro_compativel",
+                "compatibilidade": compatibility,
+                "secao_recomendacao": (
+                    "melhor_compatibilidade"
+                    if compatibility["dados_suficientes"]
+                    and compatibility["pontuacao"] >= 75
+                    and not (
+                        date is not None
+                        and availability_verified is False
+                    )
+                    else "outras_opcoes"
+                ),
+            }
+            item.update(self._public_profile(doctor))
+            if matching_slots:
+                item["horariosDisponiveis"] = matching_slots
+            doctors.append(item)
 
-        symptom_terms = (
-            symptoms
-            if isinstance(symptoms, list)
-            else [symptoms]
-            if symptoms
-            else []
-        )
-        all_reported_text = " ".join(
-            value
-            for value in [need, *symptom_terms]
-            if isinstance(value, str)
-        )
-        urgent_alerts = detect_urgent_signals(all_reported_text)
-        if urgent_alerts:
-            raise ServiceError(URGENT_RESPONSE, 409)
+        if sort_by == "nome":
+            doctors.sort(
+                key=lambda item: (
+                    _normalize_match_text(item["nome"]),
+                    str(item["id"]),
+                )
+            )
+        elif sort_by == "relevance":
+            doctors.sort(
+                key=lambda item: (
+                    -item["compatibilidade"]["pontuacao"],
+                    specialty_rank.get(_normalize_match_text(item["especialidade"]), 999),
+                    _normalize_match_text(item["nome"]),
+                    str(item["id"]),
+                )
+            )
+        total_results = len(doctors)
+        total_pages = (total_results + page_size - 1) // page_size
+        current_page = min(page, max(total_pages, 1))
+        start = (current_page - 1) * page_size
+        recommendations = doctors[start : start + page_size]
+        if triage is not None:
+            self._persist_triage_search(triage, specialty, recommendations)
+        else:
+            triage_result = {
+                "id": None,
+                "realizada": False,
+                "estado": "nao_realizada",
+                "sintomas": [],
+                "especialidades_sugeridas": [],
+                "justificativas": [],
+                "mensagem": "Busca tradicional: os resultados correspondem aos filtros informados, sem análise de sintomas ou recomendação da IA.",
+            }
+        return {
+            "modo": "pre_triagem" if triage is not None else "busca_tradicional",
+            "paciente": {"id": patient.get("id"), "nome": patient.get("nome")},
+            "necessidade": need or specialty or doctor_name or clinic or location or "",
+            "triagem": triage_result,
+            "filtros": {
+                "especialidade": specialty,
+                "medico": doctor_name,
+                "clinica": clinic
+                or (
+                    (selected_clinic.get("nome") or selected_clinic.get("name"))
+                    if selected_clinic
+                    else None
+                ),
+                "clinica_id": selected_clinic.get("id")
+                if selected_clinic
+                else None,
+                "localizacao": location,
+                "modalidade": modality,
+                "texto": query,
+            },
+            "recomendacoes": recommendations,
+            "paginacao": {
+                "pagina": current_page,
+                "por_pagina": page_size,
+                "total": total_results,
+                "total_paginas": total_pages,
+                "ordenacao": sort_by,
+            },
+        }
 
-        patients = self.repository.get_all("pacientes")
+    def _load_triage(self, triage_id, patient_id, actor):
+        triage = self.repository.get_by_id("triagens", triage_id)
+        if triage is None:
+            raise ServiceError("Pré-triagem não encontrada", 404)
+        if triage.get("estado") == "urgent_referral":
+            raise ServiceError(
+                "A pré-triagem indicou possível urgência. " + URGENT_RESPONSE,
+                409,
+            )
+        if triage.get("estado") != "pending_matchmaking":
+            raise ServiceError(
+                "Conclua e confirme a pré-triagem antes de buscar profissionais",
+                409,
+            )
+        if actor and not is_admin(actor):
+            if (
+                user_role(actor) != "paciente"
+                or str(triage.get("usuarioId")) != str(actor.get("id"))
+            ):
+                raise ServiceError("Acesso não autorizado", 403)
+        triage_patient_id = as_id(triage.get("pacienteId"))
+        if patient_id is not None and as_id(patient_id) != triage_patient_id:
+            raise ServiceError("Acesso não autorizado", 403)
+        return triage
+
+    def _get_patient(self, patient_id, triage, actor):
+        if triage is not None:
+            patient_id = triage.get("pacienteId")
         patient_id = as_id(patient_id)
         patient = next(
-            (item for item in patients if as_id(item.get("id")) == patient_id),
+            (
+                item for item in self.repository.get_all("pacientes")
+                if as_id(item.get("id")) == patient_id
+            ),
             None,
         )
         if patient is None:
             raise ServiceError("Paciente não encontrado", 404)
         if actor and not is_admin(actor):
-            owns_patient = owns_profile(patient, actor)
-            if str(actor.get("tipo", "")).casefold() != "paciente" or not owns_patient:
+            if user_role(actor) != "paciente" or not owns_profile(patient, actor):
                 raise ServiceError("Acesso não autorizado", 403)
+        return patient
 
-        all_doctors = deduplicate_demo_doctors(
-            self.repository.get_all("medicos")
-        )
-        active_doctors = [
-            doctor
-            for doctor in all_doctors
-            if normalize_text(doctor.get("status", "ativo")) == "ativo"
-            and isinstance(doctor.get("nome"), str)
-            and doctor["nome"].strip()
-            and isinstance(doctor.get("especialidade"), str)
-            and doctor["especialidade"].strip()
-            and doctor.get("id") is not None
-        ]
-        active_catalog = [
-            item
-            for item in self.repository.get_all("especialidades")
-            if normalize_text(item.get("status", "ativo")) == "ativo"
-        ]
-        registered_by_name = {}
-        for item in active_catalog:
-            name = item.get("nome") or item.get("name") or item.get("especialidade")
-            if isinstance(name, str) and name.strip():
-                registered_by_name.setdefault(
-                    _normalize_match_text(name), name.strip()
-                )
-        for doctor in active_doctors:
-            name = doctor["especialidade"].strip()
-            registered_by_name.setdefault(
-                _normalize_match_text(name), name
-            )
-
-        if triage is not None:
-            specialty_suggestions = suggest_registered_specialties(
-                triage_data.get("categorias", ["geral"]),
-                active_catalog,
-                active_doctors,
-            )["sugeridas_preliminarmente"]
-            if specialty:
-                normalized_selection = _normalize_match_text(specialty)
-                selected = next(
-                    (
-                        item
-                        for item in specialty_suggestions
-                        if _normalize_match_text(item) == normalized_selection
-                    ),
-                    None,
-                )
-                if selected is None:
-                    raise ServiceError(
-                        "A especialidade selecionada não está entre as "
-                        "opções confirmadas pela pré-triagem",
-                        400,
-                    )
-                specialty_suggestions = [selected]
-            matched_specialties = [
-                (name, rank)
-                for rank, name in enumerate(specialty_suggestions)
-            ]
-        else:
-            matched_specialties = []
-            for name, _ in self._get_specialty_matches(need, symptom_terms):
-                registered_name = registered_by_name.get(
-                    _normalize_match_text(name)
-                )
-                if registered_name:
-                    matched_specialties.append(
-                        (registered_name, len(matched_specialties))
-                    )
-            specialty_suggestions = [name for name, _ in matched_specialties]
-
-        specialty_rank = {
-            _normalize_match_text(name): rank
-            for rank, (name, _) in enumerate(matched_specialties)
-        }
-        doctors = []
-        for doctor in active_doctors:
-            doctor_specialty = _normalize_match_text(doctor["especialidade"])
-            matching_specialty = next(
-                (
-                    name
-                    for name, _ in matched_specialties
-                    if _normalize_match_text(name) == doctor_specialty
-                ),
-                None,
-            )
-            if matching_specialty is None:
+    def _active_specialty_catalog(self):
+        result = []
+        seen = set()
+        for item in self.repository.get_all("especialidades"):
+            if normalize_text(item.get("status", "ativo")) != "ativo":
                 continue
-            availability_checked = bool(date and hour)
-            available = None
-            if availability_checked:
-                availability = self.appointments.get_availability(
-                    doctor.get("id"), date, [hour]
+            name = self._specialty_name(item)
+            key = _normalize_match_text(name)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            result.append(item)
+        return result
+
+    @staticmethod
+    def _specialty_name(item):
+        value = item.get("nome") or item.get("name") or item.get("especialidade")
+        return value.strip() if isinstance(value, str) else ""
+
+    @staticmethod
+    def _validated_specialty_name(value, by_name, by_id):
+        name = str(value).strip()
+        record = by_id.get(name) or by_name.get(_normalize_match_text(name))
+        if record is None:
+            raise ServiceError(
+                "Essa especialidade não está cadastrada no catálogo ativo", 404
+            )
+        return MatchmakingService._specialty_name(record)
+
+    def _doctor_specialties(self, doctor, by_name, by_id):
+        references = []
+        for field in ("especialidade", "especialidades", "especialidadeIds", "specialties"):
+            value = doctor.get(field)
+            if isinstance(value, list):
+                references.extend(value)
+            elif value:
+                references.append(value)
+        names = []
+        seen = set()
+        for reference in references:
+            if isinstance(reference, dict):
+                identifier = reference.get("id") or reference.get("_id")
+                label = (
+                    reference.get("nome")
+                    or reference.get("name")
+                    or reference.get("especialidade")
                 )
-                available = availability["horarios"][0]["disponivel"]
-                if not available:
-                    continue
-            doctors.append(
+            else:
+                identifier = reference if str(reference) in by_id else None
+                label = reference if isinstance(reference, str) and identifier is None else None
+            record = by_id.get(str(identifier)) if identifier is not None else None
+            if record is None and label:
+                record = by_name.get(_normalize_match_text(label))
+            if record is None:
+                continue
+            name = self._specialty_name(record)
+            key = _normalize_match_text(name)
+            if name and key not in seen:
+                seen.add(key)
+                names.append(name)
+        return names
+
+    def _doctor_clinics(self, doctor, clinics_by_id, clinics_by_name):
+        references = []
+        for field in ("clinicaId", "clinicId", "clinicaIds", "clinicasIds"):
+            value = doctor.get(field)
+            if isinstance(value, list):
+                references.extend(value)
+            elif value is not None:
+                references.append(value)
+        raw_clinics = doctor.get("clinicas")
+        if isinstance(raw_clinics, list):
+            references.extend(raw_clinics)
+        result = []
+        seen = set()
+        for reference in references:
+            if isinstance(reference, dict):
+                identifier = reference.get("id") or reference.get("_id")
+                name = reference.get("nome") or reference.get("name")
+                record = clinics_by_id.get(str(as_id(identifier))) if identifier is not None else None
+                candidate = record
+                if candidate is None and identifier is None and isinstance(name, str):
+                    candidate = clinics_by_name.get(_normalize_match_text(name))
+            else:
+                candidate = clinics_by_id.get(str(as_id(reference)))
+                if candidate is None and isinstance(reference, str):
+                    candidate = clinics_by_name.get(_normalize_match_text(reference))
+            if candidate is None:
+                continue
+            name = candidate.get("nome") or candidate.get("name") or candidate.get("clinicaNome")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            identifier = candidate.get("id")
+            key = str(identifier if identifier is not None else _normalize_match_text(name))
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(
                 {
-                    "id": doctor.get("id"),
-                    "nome": doctor.get("nome"),
-                    "especialidade": doctor.get("especialidade"),
-                    "crm": doctor.get("crm"),
-                    "telefone": doctor.get("telefone"),
-                    "correspondencia": {
-                        "especialidade": matching_specialty,
-                        "tipo": "exata",
-                    },
-                    "disponibilidade": {
-                        "verificada": availability_checked,
-                        "data": date,
-                        "hora": hour,
-                        "disponivel": available,
-                    },
-                    "disponivel": available,
-                    "prioridade": (
-                        "especialidade_e_disponibilidade"
-                        if availability_checked
-                        else "especialidade"
-                    ),
-                    **{
-                        field: doctor[field]
-                        for field in (
-                            "fotoUrl",
-                            "foto",
-                            "avatar",
-                            "clinicaNome",
-                            "clinica",
-                            "localizacao",
-                            "cidade",
-                            "endereco",
-                            "modalidade",
-                            "descricao",
-                            "biografia",
-                            "formacao",
-                            "experiencia",
-                        )
-                        if field in doctor
-                        and isinstance(doctor[field], (str, list))
-                        and doctor[field] not in ("", [])
-                        and (
-                            isinstance(doctor[field], str)
-                            or all(
-                                isinstance(item, str)
-                                for item in doctor[field]
-                            )
-                        )
-                    },
+                    "id": identifier,
+                    "nome": name.strip(),
+                    "localizacao": candidate.get("localizacao") or candidate.get("endereco") or candidate.get("cidade"),
+                    "cidade": candidate.get("cidade"),
                 }
             )
+        return result
 
-        recommendations = sorted(
-            doctors,
-            key=lambda item: (
-                specialty_rank[
-                    _normalize_match_text(item["especialidade"])
-                ],
-                _normalize_match_text(item["nome"]),
-            ),
-        )[:5]
-        if triage is not None:
-            matchmaking = triage.get("matchmaking") or {}
-            matchmaking["ultimaBusca"] = {
-                "especialidadeSelecionada": specialty or None,
-                "profissionaisIds": [
-                    item["id"] for item in recommendations
-                ],
-                "data": date,
-                "hora": hour,
-                "disponibilidadeVerificada": bool(date and hour),
-                "criadoEm": datetime.now(timezone.utc).isoformat(),
-            }
-            triage["matchmaking"] = matchmaking
-            triage["atualizadoEm"] = datetime.now(timezone.utc).isoformat()
-            self.repository.replace("triagens", triage)
+    @staticmethod
+    def _locations(doctor, clinics):
+        values = [doctor.get("localizacao"), doctor.get("endereco"), doctor.get("cidade")]
+        for item in clinics:
+            values.extend((item.get("localizacao"), item.get("cidade"), item.get("endereco")))
+        return [value for value in values if isinstance(value, str)]
+
+    def _profile_values(self, doctor, clinics, specialties):
+        return [
+            doctor.get("nome", ""),
+            *specialties,
+            *[item.get("nome", "") for item in clinics],
+            *self._locations(doctor, clinics),
+        ]
+
+    @staticmethod
+    def _doctor_modalities(doctor):
+        raw = doctor.get("modalidade")
+        values = raw if isinstance(raw, list) else [raw]
+        return [
+            value.strip()
+            for value in values
+            if isinstance(value, str) and value.strip()
+        ]
+
+    @staticmethod
+    def _contains_filter(query, values):
+        needle = _normalize_match_text(query)
+        if not needle:
+            return True
+        searchable = " ".join(
+            _normalize_match_text(value)
+            for value in values
+            if isinstance(value, str)
+        )
+        return all(token in searchable for token in needle.split())
+
+    @staticmethod
+    def _validated_crm(doctor):
+        if doctor.get("crmValidado") is True or normalize_text(doctor.get("validacaoCrm")) == "validado":
+            value = doctor.get("crm")
+            return value if isinstance(value, str) and value.strip() else None
+        return None
+
+    @staticmethod
+    def _public_profile(doctor):
+        allowed = (
+            "fotoUrl", "foto", "avatar",
+            "localizacao", "cidade", "endereco", "modalidade", "descricao",
+            "biografia", "formacao", "experiencia",
+        )
         return {
-            "paciente": {"id": patient.get("id"), "nome": patient.get("nome")},
-            "necessidade": need,
-            "triagem": {
-                "id": triage.get("id") if triage else None,
-                "sintomas": symptom_terms,
-                "especialidades_sugeridas": specialty_suggestions,
-                "mensagem": (
-                    "As opções são preliminares e foram limitadas às "
-                    "especialidades cadastradas. A disponibilidade só é "
-                    "verificada quando uma data e um horário são informados; "
-                    "isso não substitui a confirmação do profissional."
-                ),
-            },
-            "recomendacoes": recommendations,
+            field: doctor[field]
+            for field in allowed
+            if field in doctor
+            and isinstance(doctor[field], (str, list))
+            and doctor[field] not in ("", [])
+            and (
+                isinstance(doctor[field], str)
+                or all(isinstance(item, str) for item in doctor[field])
+            )
         }
 
     @staticmethod
-    def _get_specialty_matches(need, symptoms=None):
-        search_terms = []
-        if need:
-            search_terms.append(_normalize_match_text(need))
-        if symptoms:
-            if isinstance(symptoms, str):
-                search_terms.append(_normalize_match_text(symptoms))
-            else:
-                search_terms.extend(_normalize_match_text(item) for item in symptoms)
+    def _slot_matches_period(hour, period):
+        if not isinstance(hour, str) or ":" not in hour:
+            return False
+        try:
+            minute = int(hour.split(":", 1)[0]) * 60 + int(hour.split(":", 1)[1])
+        except (TypeError, ValueError):
+            return False
+        if period == "manha":
+            return minute < 12 * 60
+        if period == "tarde":
+            return 12 * 60 <= minute < 18 * 60
+        if period == "noite":
+            return minute >= 18 * 60
+        return True
 
-        all_terms = " ".join(search_terms)
-        matches = []
-        for specialty, keywords in MATCH_SPECIALTY_RULES.items():
-            hits = 0
-            for keyword in keywords:
-                normalized_keyword = _normalize_match_text(keyword)
-                if re.search(
-                    rf"(?<!\w){re.escape(normalized_keyword)}(?!\w)",
-                    all_terms,
-                ):
-                    hits += 1
-            if hits:
-                matches.append((specialty, hits))
-        return sorted(matches, key=lambda item: item[1], reverse=True)
+    def _compatibility(
+        self,
+        doctor,
+        doctor_specialties,
+        doctor_clinics,
+        doctor_modalities,
+        matching_specialty,
+        triage_result,
+        modality,
+        location,
+        clinic_id,
+        selected_clinic,
+        period,
+        date,
+        available,
+        availability_checked,
+    ):
+        weights = {
+            "especialidade": 35,
+            "necessidade": 20,
+            "preferencias": 15,
+            "disponibilidade": 15,
+            "localizacao": 10,
+            "perfil_profissional": 5,
+        }
+        scores = {}
+        criteria = []
+        unverifiable = []
+
+        if matching_specialty:
+            scores["especialidade"] = 1.0
+            criteria.append(
+                f"Atende na especialidade {matching_specialty} relacionada à busca."
+            )
+        else:
+            scores["especialidade"] = 0.0
+
+        if triage_result and triage_result.get("realizada"):
+            scores["necessidade"] = 1.0 if matching_specialty else 0.0
+            if matching_specialty:
+                criteria.append(
+                    "A especialidade selecionada corresponde às opções validadas pela pré-triagem."
+                )
+        else:
+            scores.pop("necessidade", None)
+            unverifiable.append("necessidade clínica detalhada")
+
+        preference_values = []
+        if modality:
+            matched = any(
+                _normalize_match_text(modality) == _normalize_match_text(item)
+                for item in doctor_modalities
+            )
+            scores["preferencias"] = 1.0 if matched else 0.0
+            if matched:
+                preference_values.append(modality)
+                criteria.append(f"Oferece atendimento {modality}, conforme sua preferência.")
+        else:
+            scores.pop("preferencias", None)
+
+        if selected_clinic:
+            matched = any(
+                str(item.get("id")) == str(selected_clinic.get("id"))
+                for item in doctor_clinics
+            )
+            if "preferencias" not in scores:
+                scores["preferencias"] = 1.0 if matched else 0.0
+            elif matched:
+                scores["preferencias"] = min(1.0, scores["preferencias"] + 0.5)
+            if matched:
+                criteria.append(
+                    f"Atende na clínica {selected_clinic.get('nome') or selected_clinic.get('name')}, conforme sua preferência."
+                )
+
+        if location:
+            matched = bool(
+                self._contains_filter(location, self._locations(doctor, doctor_clinics))
+            )
+            scores["localizacao"] = 1.0 if matched else 0.0
+            if matched:
+                criteria.append("A localização cadastrada corresponde à região informada.")
+        else:
+            scores.pop("localizacao", None)
+            unverifiable.append("localização preferida")
+
+        if availability_checked:
+            scores["disponibilidade"] = 1.0 if available else 0.0
+            if available:
+                criteria.append(
+                    "Possui horário real disponível"
+                    + (
+                        f" no período de {period}."
+                        if period and period not in ("", "sem_preferencia")
+                        else " na data consultada."
+                    )
+                )
+        else:
+            scores.pop("disponibilidade", None)
+            unverifiable.append("disponibilidade em data específica")
+
+        professional_matches = []
+        if self._validated_crm(doctor):
+            professional_matches.append("registro profissional informado")
+        if doctor.get("formacao"):
+            professional_matches.append("formação cadastrada")
+        if doctor.get("experiencia"):
+            professional_matches.append("experiência cadastrada")
+        if professional_matches:
+            scores["perfil_profissional"] = 1.0
+            criteria.append(
+                "Possui informações profissionais cadastradas: "
+                + ", ".join(professional_matches)
+                + "."
+            )
+        else:
+            scores.pop("perfil_profissional", None)
+            unverifiable.append("informações profissionais verificáveis")
+
+        active_weights = sum(weights[key] for key in scores)
+        weighted = sum(weights[key] * scores[key] for key in scores)
+        score = round((weighted / active_weights) * 100) if active_weights else 0
+        return {
+            "pontuacao": score,
+            "dados_suficientes": bool(scores),
+            "criterios": criteria,
+            "criterios_nao_verificados": sorted(set(unverifiable)),
+            "pesos_normalizados": {
+                key: round((weights[key] / active_weights) * 100)
+                if active_weights
+                else 0
+                for key in scores
+            },
+            "nota": "Pontuação representa correspondência com os dados cadastrados e preferências informadas, não qualidade clínica ou resultado do atendimento.",
+        }
+
+    def _persist_triage_search(self, triage, specialty, recommendations):
+        matchmaking = triage.get("matchmaking") or {}
+        matchmaking["ultimaBusca"] = {
+            "especialidadeSelecionada": specialty or None,
+            "profissionaisIds": [item["id"] for item in recommendations],
+            "data": None,
+            "hora": None,
+            "disponibilidadeVerificada": False,
+            "criadoEm": datetime.now(timezone.utc).isoformat(),
+        }
+        triage["matchmaking"] = matchmaking
+        triage["atualizadoEm"] = datetime.now(timezone.utc).isoformat()
+        self.repository.replace("triagens", triage)

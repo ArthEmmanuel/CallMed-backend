@@ -272,8 +272,10 @@ registra os Blueprints. Não contém operações CRUD nem consultas MongoDB.
   logout no momento.
 - Usuários podem acessar os próprios recursos conforme o perfil. Operações
   administrativas requerem um usuário com perfil `admin`.
-- Administradores são usuários em `usuarios` com `tipoClinica: "admin"` ou
-  `tipo: "admin"`. O cadastro público não permite criar administradores.
+- Administradores usam `tipo: "admin"` e o cadastro público não permite criá-los.
+  Registros antigos com `tipoClinica: "admin"` continuam reconhecidos e são
+  apresentados pela API com o papel canônico `admin`; a autenticação consulta o
+  usuário persistido, não confia em um papel enviado pelo cliente.
 - A API não fornece um fluxo público para criar a primeira conta administradora;
   essa conta deve ser provisionada de forma controlada no sistema de dados.
 - O frontend deve guardar o token de forma segura e enviá-lo nas chamadas
@@ -305,6 +307,7 @@ aplicam às rotas indicadas como `Token`.
 | `POST` | `/api/clinicas` | Admin | Cria clínicas. |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/clinicas/<clinica_id>` | Admin | Consulta, atualiza ou exclui clínica. |
 | `GET`, `POST` | `/api/especialidades` | Token para leitura; Admin para criação | Lista ou cria especialidades. |
+| `GET` | `/api/catalogo/especialidades` | Público | Lista somente especialidades ativas para cadastro e busca. |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/especialidades/<especialidade_id>` | Token para leitura; Admin para alteração/exclusão | Consulta, atualiza ou exclui especialidade. |
 | `GET`, `POST` | `/api/agendamentos` | Token | Lista agendamentos permitidos ou cria/atualiza agendamento; aceita `triagemId` opcional. |
 | `GET`, `PUT`, `DELETE` | `/api/agendamentos/<agendamento_id>` | Token | Consulta, atualiza ou exclui agendamento permitido. |
@@ -315,8 +318,9 @@ aplicam às rotas indicadas como `Token`.
 | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` | `/api/config` | Admin | Lê, cria/mescla, substitui, mescla parcialmente ou exclui a configuração global. |
 | `GET`, `POST` | `/api/configuracoes-usuario` | Token | Lista as próprias configurações (admin lista todas) ou cria uma configuração vinculada ao usuário autenticado. |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/configuracoes-usuario/<configuracao_id>` | Token | Consulta, atualiza ou exclui configuração própria; admin pode administrar todas. |
-| `POST` | `/api/triagem` | Token | Gera triagem e recomendações. |
-| `POST` | `/api/matchmaking` | Token | Recomenda profissionais por necessidade ou triagem concluída (`triagemId`); pode receber `especialidade` selecionada e `data`/`hora`. |
+| `GET`, `PUT` | `/api/preferencias/acessibilidade` | Token | Lê ou salva preferências de acessibilidade da própria conta. |
+| `POST` | `/api/triagem` | Token | Compatibilidade legada; exige `triagemId` de uma conversa concluída. |
+| `POST` | `/api/matchmaking` | Token | Busca tradicional por filtros ou matchmaking após triagem concluída e especialidade selecionada. |
 | `GET`, `POST` | `/api/triagem/conversas` | Token | Lista conversas próprias ou inicia uma nova triagem conversacional. |
 | `GET`, `PATCH`, `DELETE` | `/api/triagem/conversas/<conversa_id>` | Token | Consulta, corrige os campos estruturados ou exclui conversa própria. |
 | `POST` | `/api/triagem/conversas/<conversa_id>/mensagens` | Token | Envia uma resposta e continua a conversa do estado salvo. |
@@ -324,7 +328,11 @@ aplicam às rotas indicadas como `Token`.
 O cadastro público de paciente cria o usuário e seu perfil vinculado. Para
 cadastrar um médico, envie `tipo: "clinica"`, `tipoClinica: "medico"`,
 `especialidade` e `crm`; a API cria o perfil profissional vinculado ao usuário.
-O cadastro público não permite criar administradores. O agendamento exige
+O novo perfil médico fica em `pendente_validacao` e não aparece no diretório até
+um administrador conferir o CRM e a habilitação da especialidade e alterar o
+status para `ativo`. Usuários médicos não podem alterar o próprio status,
+especialidade ou CRM; essa aprovação é administrativa. O cadastro público não
+permite criar administradores. O agendamento exige
 paciente e médico existentes, data e horário válidos; nomes, telefone e
 especialidade são preenchidos com os dados disponíveis. Um horário ocupado
 retorna conflito. As respostas mantêm aliases camelCase/snake_case legados
@@ -338,9 +346,26 @@ collections. As configurações globais são tratadas como documento singleton:
 por usuário aceitam propriedades JSON do cliente, mas o vínculo `usuarioId` é
 definido e protegido pela API; usuários só acessam as próprias configurações.
 
-Triagem e matchmaking permanecem operações (`POST /api/triagem` e
-`POST /api/matchmaking`), não recursos com CRUD. CRUD de triagem/matchmaking
-fica fora do escopo atual.
+Triagem e matchmaking são operações. A conversa persistente usa as rotas
+`/api/triagem/conversas`; `/api/triagem` não inicia nem conclui uma conversa a
+partir de sintomas recebidos em uma única busca.
+
+A busca tradicional em `POST /api/matchmaking` aceita filtros combináveis:
+`especialidade` (ID ou nome do catálogo ativo), `clinicaId` (ID de clínica
+ativa vinculada ao profissional), `medico`, `localizacao` e `modalidade`
+cadastrada no perfil. Clínica digitada por texto continua disponível para
+compatibilidade, mas só encontra vínculos com clínicas ativas. `ordenacao`
+aceita `relevance` ou `nome`; `pagina` começa em 1 e `porPagina` aceita de 1 a
+50. A resposta inclui `paginacao` com total, página atual e total de páginas.
+Resultados sempre partem de profissionais ativos e especialidades do catálogo;
+perfis não vinculados a uma clínica cadastrada não aparecem como vinculados.
+O motor aplica elegibilidade determinística e ordena por correspondência real.
+Os pesos são especialidade 35, necessidade confirmada pela pré-triagem 20,
+preferências 15, disponibilidade 15, localização 10 e perfil profissional 5.
+Pesos não aplicáveis são removidos e os restantes são normalizados. O campo
+`compatibilidade` traz pontuação, critérios verificados e dados não verificados;
+`secao_recomendacao` separa melhor correspondência de outras opções compatíveis.
+Ausência de dados nunca gera pontuação de qualidade clínica ou reputação.
 
 ### Triagem conversacional
 
@@ -385,7 +410,7 @@ sem substituir emergência. Uma detecção automática não diagnostica nem excl
 emergências: se houver preocupação, procure avaliação profissional mesmo que
 o sistema não tenha identificado alerta.
 
-As regras de segurança atuais são versionadas (`draft-2`) e apontam para
+As regras de segurança atuais são versionadas (`draft-3`) e apontam para
 referências públicas:
 
 - Ministério da Saúde — [SAMU 192](https://www.gov.br/saude/pt-br/composicao/saes/samu-192),
@@ -398,30 +423,62 @@ referências públicas:
 - CVV — [apoio emocional pelo 188](https://cvv.org.br/).
 
 As associações sintoma/categoria → especialidade são preliminares, baseadas
-em regras locais versionadas (`draft-2`), não constituem protocolo clínico e
+em regras locais versionadas (`draft-3`), não constituem protocolo clínico e
 ainda exigem revisão/aprovação de profissional de saúde. Não há modelo externo
 de linguagem configurado. O texto permanece no backend e no banco do projeto;
 nenhum provedor externo recebe sintomas.
 
-Quando a conversa chega a `pending_matchmaking`, o frontend pode enviar seu
-`triagemId` para `POST /api/matchmaking`. O backend revalida a propriedade e o
-estado da conversa, recalcula as opções a partir do catálogo atual e aceita
-somente uma especialidade sugerida e ainda cadastrada. O usuário também pode
-escolher uma das alternativas exibidas. A busca retorna apenas perfis ativos
-com especialidade correspondente; não calcula percentual de compatibilidade
-nem transforma conveniência em adequação clínica. Sinais de urgência
-identificados interrompem também a busca direta.
+### Matchmaking e agenda profissional
 
-Se `data` e `hora` forem enviados juntos, a rota verifica o conflito com
-agendamentos persistidos. Sem ambos, a resposta indica que a disponibilidade
-não foi verificada. O sistema atual não armazena uma escala individual por
-médico: a rota de disponibilidade usa a grade padrão CallMed e considera os
-agendamentos existentes, e consultas só aceitam horários dessa grade.
-Portanto, horários retornados não confirmam a escala externa do profissional;
-confirme com a clínica. O matchmaking informa
-especialidade relacionada, mas não consulta distância, modalidade nem vínculo
-com clínica porque esses critérios não estão representados de forma
-consistente nos perfis usados pela API.
+O fluxo tem dois modos independentes. `modo: "pre_triagem"` exige uma conversa
+do próprio paciente em `pending_matchmaking`, checagem de segurança liberada e
+seleção de uma especialidade preliminar sugerida pela triagem. Na primeira
+consulta sem especialidade, o backend retorna apenas as opções e justificativas;
+depois consulta médicos ativos que correspondem à especialidade escolhida.
+`modo: "busca_tradicional"` aceita profissional, especialidade, clínica ou
+localização e não declara que sintomas foram analisados. Texto de sintomas não
+é filtro de diretório: use a conversa de pré-triagem.
+
+Os dois modos validam a especialidade no catálogo ativo. A lista de médicos
+exclui perfis inativos e registros sinalizados como demonstração; consolida
+linhas repetidas pelo ID persistido e resolve todas as especialidades
+cadastradas do profissional. CRM só é exibido com `crmValidado: true` ou
+`validacaoCrm: "validado"`, definidos por um administrador. Sem correspondência,
+a resposta traz lista vazia. Filtros de clínica e localização dependem dos dados
+reais associados ao perfil.
+
+As associações entre categorias de sintomas e especialidades estão na tabela
+versionada `SPECIALTY_RULES`. Elas são preliminares, têm justificativas
+auditáveis e retornam `estado_validacao_clinica: "requer_revisao_profissional"`.
+Precisam de revisão e aprovação clínica antes de serem tratadas como protocolo
+em produção; não são diagnóstico nem validação de especialidade por IA.
+
+A disponibilidade vem exclusivamente do campo `medicos.agenda`. Exemplo:
+
+```json
+{
+  "duracaoConsultaMinutos": 30,
+  "fusoHorario": "America/Sao_Paulo",
+  "horariosSemana": {
+    "1": [{"inicio": "09:00", "fim": "12:00"}],
+    "3": [{"inicio": "13:00", "fim": "17:00"}]
+  },
+  "bloqueios": [{"data": "2099-01-01", "inicio": "09:00", "fim": "10:00"}]
+}
+```
+
+Os dias usam `1` (segunda-feira) até `7` (domingo). A API divide as faixas pela
+duração configurada, remove horários passados e bloqueios, e consulta reservas
+ativas antes de marcar cada resultado como disponível. Sem agenda legível retorna
+`agenda_nao_cadastrada` e nenhum horário; uma escala ausente nunca vira uma grade
+de horários padrão. O paciente pode consultar outra data.
+
+Ao reservar, o backend valida a agenda e o conflito de novo. A coleção
+`agendamentos` recebe chaves de idempotência e segmentos de ocupação por minuto;
+o Mongo cria índices únicos parciais para impedir reservas duplicadas e
+sobrepostas concorrentes. O usuário de banco do Railway precisa de permissão
+para criar índices. Registros legados sem `agenda` não ficam agendáveis até que
+o profissional cadastre uma escala real.
 
 Ao criar uma consulta a partir de uma triagem, o frontend envia `triagemId`.
 A API confirma que a triagem pertence ao mesmo paciente e persiste a referência
@@ -450,6 +507,18 @@ contra o catálogo e os profissionais ativos. `services/ai_provider.py` define
 o contrato substituível de interpretação semântica. O modelo pode extrair
 somente campos de relato e sugerir qual campo perguntar a seguir. Ele não
 classifica urgência, não escolhe médicos, não define horários e não agenda.
+
+O fluxo conversacional mantém a última pergunta, tentativas por campo, histórico
+curto e respostas incertas em `contexto_conversacional`. O texto original do
+paciente fica preservado junto de uma normalização provável, que não é marcada
+como confirmada automaticamente. Respostas fora do formato podem acrescentar
+sintomas, e divergências explícitas são esclarecidas antes de substituir um dado.
+Perguntas de segurança são curtas e abertas; as regras urgentes existentes são
+verificadas em cada mensagem. Um “sim” ou “acho que sim” sozinho não é tratado
+como confirmação clínica nem gera encaminhamento automático: o fluxo pede qual
+sinal foi percebido. Se não houver esclarecimento após tentativas limitadas, a
+triagem segue com o estado de segurança não esclarecido e mantém essa ressalva
+no resumo.
 
 O modo padrão `AI_PROVIDER=rules` usa somente as regras locais já existentes e
 é identificado pela API como `regras_locais`; não representa uma chamada a um
@@ -499,7 +568,7 @@ para dados sensíveis brasileiros
 Não há corpus clínico revisado e versionado para RAG neste repositório. As
 URLs oficiais em `SOURCES` são referências de segurança, não documentos
 ingeridos nem uma base de conhecimento pesquisável. As regras de associação
-entre sintomas e especialidades são rascunhos internos (`draft-2`) e aguardam
+entre sintomas e especialidades são rascunhos internos (`draft-3`) e aguardam
 revisão profissional. Um RAG não foi criado com buscas ou documentos aleatórios;
 ele só deve ser adicionado depois de aprovar, versionar e registrar a origem de
 um corpus clínico adequado. A checagem de urgência também permanece rascunho e

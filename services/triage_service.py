@@ -15,6 +15,7 @@ from services.triage_rules import (
     SOURCES_REVIEWED_ON,
     URGENT_RESPONSE,
     classify_categories,
+    classify_reply,
     detect_urgent_signals,
     infer_fields,
     normalize_text,
@@ -79,6 +80,8 @@ class TriageService:
                 "sintomas_associados": [],
                 "impacto": None,
                 "sinais_alerta": [],
+                "verificacao_seguranca": None,
+                "respostas_incertas": [],
                 "confirmacao_resumo": False,
             },
             "preferencias": {
@@ -106,16 +109,20 @@ class TriageService:
             },
             "fontes_seguranca": SOURCES,
             "mensagens": [],
+            "contexto_conversacional": {
+                "ultima_pergunta": None,
+                "perguntas_por_campo": {},
+                "historico_perguntas": [],
+                "respostas_incertas": [],
+            },
             "criadoEm": now,
             "atualizadoEm": now,
         }
         self._append_message(
             conversation,
             "assistant",
-            "Olá! Vou fazer algumas perguntas para entender sua necessidade e "
-            "ajudar a identificar uma possível especialidade. Isto não é um "
-            "diagnóstico e não substitui avaliação profissional. Se não souber "
-            "alguma resposta, pode dizer “não sei”.",
+            "Oi! Vou ajudar a organizar o que você está sentindo. Isso não é "
+            "um diagnóstico e não substitui avaliação profissional.",
         )
         if requires_external_consent:
             conversation["consentimento_provedor_externo"] = {
@@ -128,7 +135,8 @@ class TriageService:
                 conversation,
                 "consentimento_ia",
                 f"Para usar a interpretação semântica, o CallMed enviará à {provider_label} "
-                "a mensagem que você escrever e alguns campos do relato já coletados. "
+                "a mensagem atual, um trecho curto do histórico e alguns campos "
+                "estruturados do relato já coletados. "
                 "O sistema não acrescenta seu nome ou ID cadastrado e tenta remover "
                 "CPF, telefone e e-mail detectáveis, mas o texto que você escrever "
                 "ainda pode conter informações que identifiquem você. A conversa "
@@ -291,6 +299,11 @@ class TriageService:
             )
 
         self._append_message(conversation, "user", text)
+        normalized_text = normalize_symptom_text(text)
+        conversation["mensagens"][-1]["texto_normalizado"] = normalized_text
+        if normalized_text != normalize_text(text):
+            conversation["mensagens"][-1]["interpretacao_provavel"] = normalized_text
+            conversation["mensagens"][-1]["normalizacao_confirmada_pelo_paciente"] = False
         awaiting = conversation.get("aguardando")
         alerts = detect_urgent_signals(text)
         if alerts:
@@ -310,6 +323,23 @@ class TriageService:
             return self._save(conversation)
 
         data = conversation["dados"]
+        if awaiting in {"safety_screen", "safety_screen_detail"}:
+            if self._is_symptom_information(text) or classify_reply(text) == "uncertain":
+                self._record_rule_interpretation(conversation, text)
+        if awaiting != "clarificar_contradicao":
+            conflict = self._find_contradiction(data, text, awaiting)
+            if conflict:
+                conversation["contradicao_pendente"] = conflict
+                data.setdefault("contradicoes", []).append(
+                    {**conflict, "resolvida": False, "criadoEm": self._now()}
+                )
+                self._ask(
+                    conversation,
+                    "clarificar_contradicao",
+                    self._contradiction_question(conflict),
+                    state="clarifying_information",
+                )
+                return self._save(conversation)
         interpretation = None
         can_use_external_interpretation = self._external_interpretation_enabled(
             conversation
@@ -320,7 +350,9 @@ class TriageService:
             *QUESTIONS.keys(),
         }:
             try:
-                interpretation = self.ai_provider.interpret(text, data)
+                interpretation = self.ai_provider.interpret(
+                    text, self._build_provider_context(conversation)
+                )
             except AIProviderError as error:
                 # Do not commit the submitted message if semantic analysis failed.
                 conversation["mensagens"].pop()
@@ -333,53 +365,81 @@ class TriageService:
             data["categorias"] = classify_categories(text)
             self._extract_unsolicited_fields(data, text)
             self._apply_ai_interpretation(conversation, interpretation)
+            data["verificacao_seguranca"] = "pendente"
             self._ask(
                 conversation,
                 "safety_screen",
-                SAFETY_SCREEN_QUESTION,
+                self._contextual_safety_question(text),
                 state="safety_review",
             )
-        elif awaiting == "safety_screen":
-            answer = normalize_text(text)
-            if answer in YES_ANSWERS or answer.startswith("sim "):
-                return self._set_urgent_referral(
-                    conversation,
-                    [
-                        {
-                            "codigo": "patient_reported_emergency_signal",
-                            "sinal": "Paciente relata sinal grave na verificação de segurança",
-                            "fonte": SOURCES["samu_192"],
-                        }
-                    ],
-                )
-            if answer not in NO_ANSWERS and not answer.startswith("nao "):
-                self._ask(
-                    conversation,
-                    "safety_screen",
-                    "Não consegui entender. Você está com algum dos sinais "
-                    "graves que mencionei agora? Responda sim ou não.",
-                    state="safety_review",
-                )
-            else:
-                data["verificacao_seguranca"] = "sem_sinal_relatado"
-                self._advance_symptoms(conversation)
+        elif awaiting in {"safety_screen", "safety_screen_detail"}:
+            self._handle_safety_reply(conversation, awaiting, text)
         elif awaiting in QUESTIONS:
-            if self._store_follow_up_answer(conversation, awaiting, text):
-                self._extract_unsolicited_fields(data, text)
-                self._apply_ai_interpretation(conversation, interpretation)
+            if self._handle_follow_up_reply(
+                conversation, awaiting, text, interpretation
+            ):
                 self._advance_symptoms(conversation)
+        elif awaiting == "clarificar_contradicao":
+            self._resolve_contradiction(conversation, text)
         elif awaiting == "confirmar_resumo":
-            answer = normalize_text(text)
-            if answer in YES_ANSWERS or answer.startswith("sim "):
+            answer = classify_reply(text)
+            if answer == "affirmative":
                 data["confirmacao_resumo"] = True
                 for item in conversation.get("interpretacoes", []):
-                    item["confirmada_pelo_paciente"] = True
+                    if not item.get("incerta") and (
+                        item.get("campos_inferidos")
+                        or any(
+                            category != "geral"
+                            for category in item.get("categorias_inferidas", [])
+                        )
+                    ):
+                        item["confirmada_pelo_paciente"] = True
+                for message in conversation.get("mensagens", []):
+                    if message.get("papel") == "user" and "interpretacao_provavel" in message:
+                        message["normalizacao_confirmada_pelo_paciente"] = True
                 conversation["preferencias"] = {
                     **conversation["preferencias"],
                     "data_desejada": None,
                     "periodo": None,
                     "modalidade": None,
                 }
+                suggestions = (
+                    conversation.get("especialidades_sugeridas", {})
+                    .get("sugeridas_preliminarmente", [])
+                )
+                safety_cleared = (
+                    data.get("verificacao_seguranca")
+                    == "sem_sinal_grave_relatado"
+                )
+                if not suggestions or not safety_cleared:
+                    conversation["estado"] = "completed"
+                    conversation["status"] = "completed"
+                    conversation["aguardando"] = None
+                    conversation["matchmaking"] = {
+                        "estado": "sem_recomendacao_de_agendamento",
+                        "agendamento_confirmado": False,
+                        "motivo": (
+                            "checagem_de_seguranca_nao_esclarecida"
+                            if not safety_cleared
+                            else "sem_especialidade_relacionada_no_catalogo"
+                        ),
+                    }
+                    self._append_message(
+                        conversation,
+                        "assistant",
+                        (
+                            "Seu resumo foi confirmado. Como não conseguimos "
+                            "esclarecer a checagem de segurança, não vou direcionar "
+                            "esta conversa para um agendamento. Se algo parecer "
+                            "urgente ou piorar, procure atendimento de urgência."
+                            if not safety_cleared
+                            else "Seu resumo foi confirmado. Não encontrei uma "
+                            "especialidade relacionada no catálogo ativo. Você "
+                            "pode fazer uma busca tradicional no diretório, sem "
+                            "usar esta triagem como recomendação."
+                        ),
+                    )
+                    return self._save(conversation)
                 self._ask(
                     conversation,
                     "data_desejada",
@@ -387,7 +447,7 @@ class TriageService:
                     "data futura no formato AAAA-MM-DD ou diga “sem preferência”.",
                     state="collecting_preferences",
                 )
-            elif answer in NO_ANSWERS or answer.startswith("nao "):
+            elif answer == "negative":
                 self._ask(
                     conversation,
                     "resumo_correcao",
@@ -395,12 +455,19 @@ class TriageService:
                     "deveria ser o valor correto.",
                     state="triage_summary",
                 )
+            elif answer == "uncertain":
+                self._record_uncertain_reply(conversation, "confirmar_resumo", text)
+                self._ask(
+                    conversation,
+                    "resumo_correcao",
+                    "Tudo bem. O que você gostaria de ajustar no resumo? Pode dizer com suas palavras.",
+                    state="triage_summary",
+                )
             else:
                 self._ask(
                     conversation,
                     "confirmar_resumo",
-                    "Responda “sim” se o resumo está correto ou “não” se "
-                    "deseja corrigir alguma informação.",
+                    "O resumo está correto ou há algo que você gostaria de corrigir?",
                     state="triage_summary",
                 )
         elif awaiting == "resumo_correcao":
@@ -417,10 +484,11 @@ class TriageService:
             data["confirmacao_resumo"] = False
             self._extract_unsolicited_fields(data, text)
             self._apply_ai_interpretation(conversation, interpretation)
+            data["verificacao_seguranca"] = "pendente"
             self._ask(
                 conversation,
                 "safety_screen",
-                SAFETY_SCREEN_QUESTION,
+                self._contextual_safety_question(text),
                 state="safety_review",
             )
         elif awaiting in {"data_desejada", "periodo", "modalidade"}:
@@ -429,6 +497,483 @@ class TriageService:
             raise ServiceError("Estado de conversa inválido", 409)
 
         return self._save(conversation)
+
+    def _find_contradiction(self, data, text, expected_field):
+        inferred = infer_fields(text)
+        normalized_text = normalize_symptom_text(text)
+        explicit_correction = any(
+            phrase in normalized_text
+            for phrase in (
+                "na verdade",
+                "corrigindo",
+                "quis dizer",
+                "nao era",
+                "nao e",
+                "em vez disso",
+            )
+        )
+        incoming_categories = {
+            item
+            for item in classify_categories(text)
+            if item not in {"geral", "dor"}
+        }
+        current_categories = {
+            item
+            for item in data.get("categorias", [])
+            if item not in {"geral", "dor"}
+        }
+        if (
+            not explicit_correction
+            and incoming_categories
+            and incoming_categories - current_categories
+        ):
+            return None
+        for field in (
+            "localizacao",
+            "circunstancias",
+            "duracao",
+            "frequencia",
+            "intensidade",
+            "evolucao",
+        ):
+            if field == expected_field or field not in inferred:
+                continue
+            if field == "localizacao" and not explicit_correction:
+                continue
+            previous = data.get(field)
+            new_value = inferred[field]
+            if previous in (None, "", []):
+                continue
+            previous_tokens = set(
+                normalize_symptom_text(self._display(previous)).split()
+            ) - {"ha", "desde", "faz", "tem", "a", "o"}
+            new_tokens = set(
+                normalize_symptom_text(self._display(new_value)).split()
+            ) - {"ha", "desde", "faz", "tem", "a", "o"}
+            if previous_tokens != new_tokens:
+                return {
+                    "campo": field,
+                    "valor_anterior": previous,
+                    "valor_novo": new_value,
+                    "mensagem_nova": text[:200],
+                }
+        return None
+
+    @staticmethod
+    def _contradiction_question(conflict):
+        labels = {
+            "duracao": "quando a dor começou",
+            "localizacao": "onde você sente a dor",
+            "intensidade": "a intensidade da dor",
+            "frequencia": "a frequência da dor",
+            "evolucao": "como a dor evoluiu",
+            "circunstancias": "a situação em que a dor aparece",
+        }
+        field_label = labels.get(conflict["campo"], "essa informação")
+        return (
+            f"Você comentou {TriageService._display(conflict['valor_anterior'])} "
+            f"sobre {field_label}, e agora mencionou "
+            f"{TriageService._display(conflict['valor_novo'])}. Qual informação "
+            "está correta? Se mudou, pode me contar como."
+        )
+
+    def _resolve_contradiction(self, conversation, text):
+        conflict = conversation.get("contradicao_pendente") or {}
+        field = conflict.get("campo")
+        value = infer_fields(text).get(field)
+        normalized = normalize_symptom_text(text)
+        if value is None and field == "duracao":
+            if "ontem" in normalized:
+                value = "desde ontem"
+            elif "hoje" in normalized:
+                value = "desde hoje"
+        if value is None and field == "localizacao":
+            inferred_location = infer_fields(text).get("localizacao")
+            if inferred_location:
+                value = inferred_location
+
+        if value is None:
+            attempts = conversation["contexto_conversacional"].get(
+                "perguntas_por_campo", {}
+            ).get("clarificar_contradicao", 0)
+            if attempts >= 2:
+                conflict_record = conversation["dados"].get("contradicoes", [])[-1]
+                conflict_record["resolvida"] = False
+                conversation.pop("contradicao_pendente", None)
+                self._advance_symptoms(conversation)
+                return
+            self._ask(
+                conversation,
+                "clarificar_contradicao",
+                "Não consegui identificar qual informação devo manter. Pode "
+                "responder de outro jeito ou dizer que não tem certeza?",
+                state="clarifying_information",
+            )
+            return
+
+        conversation["dados"][field] = value
+        conflict_record = conversation["dados"].get("contradicoes", [])[-1]
+        conflict_record["resolvida"] = True
+        conflict_record["valor_confirmado"] = value
+        conversation.pop("contradicao_pendente", None)
+        self._advance_symptoms(conversation)
+
+    def _contextual_safety_question(self, text):
+        normalized = normalize_symptom_text(text)
+        if "vesicula" in normalized and any(
+            term in normalized for term in ("colica", "colicas", "dor", "dores")
+        ):
+            return (
+                "Entendi: você está com cólicas fortes e dor na região da vesícula. "
+                "Além dessa dor, há algum sinal grave acontecendo agora? Pode me "
+                "contar com suas palavras."
+            )
+        if any(term in normalized for term in ("dor", "dores", "doendo")):
+            return (
+                "Entendi. Além dessa dor, há algum sinal grave acontecendo agora? "
+                "Pode me contar com suas palavras."
+            )
+        return SAFETY_SCREEN_QUESTION
+
+    def _handle_safety_reply(self, conversation, awaiting, text):
+        data = conversation["dados"]
+        polarity = classify_reply(text)
+        symptom_information = self._is_symptom_information(text)
+        repetition = False
+
+        if symptom_information:
+            repetition = self._record_additional_symptom(conversation, text)
+
+        if polarity == "negative":
+            self._resolve_uncertainty(conversation, text, {"safety_screen", "safety_screen_detail"})
+            data["verificacao_seguranca"] = "sem_sinal_grave_relatado"
+            self._advance_symptoms(conversation)
+            return
+
+        if polarity in {"affirmative", "uncertain"}:
+            if polarity == "uncertain":
+                self._record_uncertain_reply(conversation, awaiting, text)
+            if symptom_information and not repetition:
+                data["verificacao_seguranca"] = "relato_sem_alerta_automatico"
+                self._advance_symptoms(conversation)
+                return
+            if awaiting == "safety_screen_detail":
+                attempts = conversation["contexto_conversacional"].get(
+                    "perguntas_por_campo", {}
+                ).get("safety_screen_detail", 0)
+                if attempts >= 2:
+                    data["verificacao_seguranca"] = "nao_esclarecida"
+                    self._advance_symptoms(conversation)
+                    return
+            if polarity == "uncertain":
+                data["verificacao_seguranca"] = "incerta"
+            else:
+                data["verificacao_seguranca"] = "sinal_em_esclarecimento"
+            self._ask(
+                conversation,
+                "safety_screen_detail",
+                "Qual sintoma ou sinal você percebeu? Pode explicar do seu jeito.",
+                state="clarifying_information",
+            )
+            return
+
+        if symptom_information:
+            data["verificacao_seguranca"] = "nao_esclarecida"
+            if awaiting == "safety_screen_detail":
+                self._resolve_uncertainty(conversation, text, {"safety_screen_detail"})
+                attempts = conversation["contexto_conversacional"].get(
+                    "perguntas_por_campo", {}
+                ).get("safety_screen_detail", 0)
+                if not repetition or attempts >= 2:
+                    self._advance_symptoms(conversation)
+                    return
+                question = (
+                    "Entendi, você está falando da mesma dor na região da vesícula. "
+                    "O que fez você pensar que havia outro sinal? Pode me contar."
+                )
+            elif repetition:
+                attempts = conversation["contexto_conversacional"].get(
+                    "perguntas_por_campo", {}
+                ).get("safety_screen", 0)
+                if attempts >= 2:
+                    self._advance_symptoms(conversation)
+                    return
+                question = (
+                    "Entendi, é a dor na região da vesícula que você já contou. "
+                    "Além dela, percebeu outro sintoma? Pode me dizer qual."
+                )
+            else:
+                question = (
+                    f"Anotei também {text[:120]}. Há algo além disso que esteja "
+                    "acontecendo de repente ou pareça grave?"
+                )
+            self._ask(
+                conversation,
+                "safety_screen_detail" if awaiting == "safety_screen_detail" else "safety_screen",
+                question,
+                state="clarifying_information" if awaiting == "safety_screen_detail" else "safety_review",
+            )
+            return
+
+        if awaiting == "safety_screen_detail":
+            attempts = conversation["contexto_conversacional"].get(
+                "perguntas_por_campo", {}
+            ).get("safety_screen_detail", 0)
+            if polarity == "uncertain":
+                self._record_uncertain_reply(conversation, awaiting, text)
+            if attempts >= 2:
+                data["verificacao_seguranca"] = "nao_esclarecida"
+                self._advance_symptoms(conversation)
+                return
+            self._ask(
+                conversation,
+                "safety_screen_detail",
+                "Não consegui identificar qual sinal você percebeu. O que está "
+                "sentindo agora? Pode responder com suas palavras.",
+                state="clarifying_information",
+            )
+            return
+
+        if polarity == "uncertain":
+            self._record_uncertain_reply(conversation, awaiting, text)
+            data["verificacao_seguranca"] = "incerta"
+            self._ask(
+                conversation,
+                "safety_screen_detail",
+                "O que faz você achar que pode haver um sinal grave? Pode me dizer "
+                "qual sintoma percebeu.",
+                state="clarifying_information",
+            )
+            return
+
+        attempts = conversation["contexto_conversacional"].get(
+            "perguntas_por_campo", {}
+        ).get("safety_screen", 0)
+        if attempts >= 2:
+            data["verificacao_seguranca"] = "nao_esclarecida"
+            self._advance_symptoms(conversation)
+            return
+        self._ask(
+            conversation,
+            "safety_screen",
+            "Não entendi muito bem. Além da queixa que você contou, o que está "
+            "sentindo agora? Pode explicar do seu jeito.",
+            state="safety_review",
+        )
+
+    def _handle_follow_up_reply(self, conversation, field, text, interpretation):
+        data = conversation["dados"]
+        normalized = normalize_symptom_text(text)
+        if self._is_unknown_reply(normalized):
+            attempts = conversation["contexto_conversacional"].get(
+                "perguntas_por_campo", {}
+            ).get(field, 0)
+            if attempts >= 2:
+                data.setdefault("campos_nao_informados", [])
+                if field not in data["campos_nao_informados"]:
+                    data["campos_nao_informados"].append(field)
+                return True
+            self._ask(
+                conversation,
+                field,
+                self._simpler_follow_up(field),
+                state="clarifying_information",
+            )
+            return False
+
+        if classify_reply(text) == "uncertain":
+            self._record_uncertain_reply(conversation, field, text)
+            attempts = conversation["contexto_conversacional"].get(
+                "perguntas_por_campo", {}
+            ).get(field, 0)
+            if attempts >= 2:
+                data.setdefault("campos_nao_informados", [])
+                if field not in data["campos_nao_informados"]:
+                    data["campos_nao_informados"].append(field)
+                return True
+            prompt = (
+                "Qual sintoma você acha que percebeu? Pode me contar qual."
+                if field == "associados"
+                else self._simpler_follow_up(field)
+            )
+            self._ask(
+                conversation,
+                field,
+                prompt,
+                state="clarifying_information",
+            )
+            return False
+
+        if field == "associados" and self._is_symptom_information(text):
+            self._record_additional_symptom(conversation, text)
+
+        if not self._answer_matches_field(field, text):
+            if self._is_symptom_information(text):
+                self._record_additional_symptom(conversation, text)
+                data.setdefault("campos_nao_informados", [])
+                if field not in data["campos_nao_informados"]:
+                    data["campos_nao_informados"].append(field)
+                self._apply_ai_interpretation(conversation, interpretation)
+                return True
+            attempts = conversation["contexto_conversacional"].get(
+                "perguntas_por_campo", {}
+            ).get(field, 0)
+            if attempts >= 2:
+                data.setdefault("campos_nao_informados", []).append(field)
+                return True
+            self._ask(
+                conversation,
+                field,
+                self._simpler_follow_up(field),
+                state="clarifying_information",
+            )
+            return False
+
+        self._resolve_uncertainty(conversation, text, {field})
+        if not self._store_follow_up_answer(conversation, field, text):
+            return False
+        self._extract_unsolicited_fields(data, text)
+        self._apply_ai_interpretation(conversation, interpretation)
+        return True
+
+    @staticmethod
+    def _is_unknown_reply(normalized):
+        return normalized in {normalize_text(item) for item in UNKNOWN_ANSWERS} or any(
+            phrase in normalized
+            for phrase in ("nao sei explicar", "nao consigo explicar", "nao sei dizer")
+        )
+
+    @staticmethod
+    def _simpler_follow_up(field):
+        prompts = {
+            "localizacao": "Tudo bem. Você consegue dizer em que região do corpo sente isso?",
+            "duracao": "Sem problema. Começou hoje, ontem ou faz mais tempo?",
+            "frequencia": "Isso acontece sempre ou às vezes?",
+            "intensidade": "A dor parece leve, moderada ou forte?",
+            "evolucao": "Desde que começou, ficou melhor, pior ou igual?",
+            "associados": "Além da queixa principal, tem mais algum sintoma?",
+            "circunstancias": "Você nota se alguma atividade faz isso aparecer ou piorar?",
+            "impacto": "Isso mudou alguma atividade do seu dia?",
+        }
+        return prompts.get(field, "Pode me explicar essa parte de outro jeito?")
+
+    def _answer_matches_field(self, field, text):
+        normalized = normalize_symptom_text(text)
+        inferred = infer_fields(text)
+        if field in inferred:
+            return True
+        if self._is_unknown_reply(normalized):
+            return True
+        if field == "localizacao":
+            return any(
+                term in normalized
+                for term in ("lado esquerdo", "lado direito", "regiao", "parte")
+            )
+        if field == "duracao":
+            return bool(
+                re.search(
+                    r"\b(?:hoje|ontem|anteontem|desde\s+.{1,25}|(?:ha|faz|tem)\s+.{1,25})\b",
+                    normalized,
+                )
+            )
+        if field == "frequencia":
+            return any(
+                term in normalized
+                for term in (
+                    "sempre", "as vezes", "todo dia", "vai e volta",
+                    "de vez em quando", "constantemente", "aparece e passa",
+                )
+            )
+        if field == "intensidade":
+            return bool(re.search(r"\b(?:10|[0-9])(?:\s*(?:de|/)\s*10)?\b", normalized)) or any(
+                term in normalized
+                for term in ("leve", "moderad", "intens", "forte", "fraca", "fraco")
+            )
+        if field == "evolucao":
+            return any(term in normalized for term in ("melhor", "pior", "igual", "passando", "mudou"))
+        if field == "circunstancias":
+            return classify_categories(text) == ["geral"]
+        if field == "impacto":
+            return classify_categories(text) == ["geral"]
+        return field == "associados"
+
+    @staticmethod
+    def _is_symptom_information(text):
+        return classify_categories(text) != ["geral"] or bool(infer_fields(text))
+
+    def _record_additional_symptom(self, conversation, text):
+        data = conversation["dados"]
+        normalized = normalize_symptom_text(text)
+        primary = normalize_symptom_text(data.get("queixa_principal") or "")
+        ignored = {
+            "estou", "to", "tô", "com", "sentindo", "sinto", "dor", "dores",
+            "doendo", "na", "no", "da", "de", "a", "o", "meu", "minha",
+            "regiao", "região", "tambem", "também",
+        }
+        meaningful_terms = set(normalized.split()) - ignored
+        primary_terms = set(primary.split())
+        repeated = bool(normalized and normalized in primary) or bool(
+            meaningful_terms and meaningful_terms.issubset(primary_terms)
+        )
+
+        categories = [item for item in classify_categories(text) if item != "geral"]
+        current = [item for item in (data.get("categorias") or []) if item != "geral"]
+        data["categorias"] = list(dict.fromkeys(current + categories)) or ["geral"]
+        for field, value in infer_fields(text).items():
+            if data.get(field) in (None, "", []):
+                data[field] = value
+
+        if not repeated:
+            associated = data.setdefault("sintomas_associados", [])
+            if not any(normalize_symptom_text(item) == normalized for item in associated):
+                associated.append(text[:200])
+        return repeated
+
+    def _record_uncertain_reply(self, conversation, field, text):
+        entry = {
+            "campo": field,
+            "resposta_original": text[:MAX_MESSAGE_LENGTH],
+            "texto_normalizado": normalize_symptom_text(text),
+            "criadoEm": self._now(),
+            "resolvida": False,
+        }
+        conversation.setdefault("contexto_conversacional", {}).setdefault(
+            "respostas_incertas", []
+        ).append(entry)
+        del conversation["contexto_conversacional"]["respostas_incertas"][:-20]
+        conversation["dados"].setdefault("respostas_incertas", []).append(entry)
+        del conversation["dados"]["respostas_incertas"][:-20]
+
+    def _resolve_uncertainty(self, conversation, clarification, fields):
+        for collection in (
+            conversation.get("contexto_conversacional", {}).get(
+                "respostas_incertas", []
+            ),
+            conversation.get("dados", {}).get("respostas_incertas", []),
+        ):
+            for entry in reversed(collection):
+                if not entry.get("resolvida") and entry.get("campo") in fields:
+                    entry["resolvida"] = True
+                    entry["esclarecimento"] = clarification[:200]
+                    break
+
+    def _build_provider_context(self, conversation):
+        recent_messages = [
+            {
+                "papel": item.get("papel"),
+                "conteudo": item.get("conteudo", "")[:400],
+            }
+            for item in conversation.get("mensagens", [])[-6:]
+            if item.get("papel") in {"user", "assistant"}
+        ]
+        context = dict(conversation.get("dados", {}))
+        context["estado_conversa"] = conversation.get("estado")
+        context["aguardando"] = conversation.get("aguardando")
+        context["ultima_pergunta"] = conversation.get(
+            "contexto_conversacional", {}
+        ).get("ultima_pergunta")
+        context["historico_recente"] = recent_messages
+        return context
 
     def _handle_external_consent(self, conversation, text):
         answer = normalize_text(text)
@@ -584,6 +1129,7 @@ class TriageService:
             {
                 "provedor": getattr(self.ai_provider, "name", "configurado"),
                 "modelo": getattr(self.ai_provider, "model", None),
+                "texto_original": self._last_user_message(conversation),
                 "texto_normalizado": interpretation["normalized_text"],
                 "categorias_inferidas": category_suggestions,
                 "campos_inferidos": inferred,
@@ -603,6 +1149,7 @@ class TriageService:
             {
                 "provedor": "regras_locais",
                 "modo": "heuristico",
+                "texto_original": text,
                 "texto_normalizado": normalize_symptom_text(text),
                 "categorias_inferidas": categories,
                 "campos_inferidos": fields,
@@ -613,6 +1160,17 @@ class TriageService:
             }
         )
         del history[:-20]
+
+    @staticmethod
+    def _last_user_message(conversation):
+        return next(
+            (
+                item.get("conteudo", "")
+                for item in reversed(conversation.get("mensagens", []))
+                if item.get("papel") == "user"
+            ),
+            "",
+        )
 
     def _respond_to_conversational_intent(self, conversation, text):
         normalized = normalize_text(text)
@@ -630,11 +1188,13 @@ class TriageService:
             "boa noite",
             "e ai",
         }:
-            response = (
-                "Oi! Sou um assistente virtual e fico feliz em ajudar. Vou "
-                "fazer algumas perguntas curtas para entender o que você "
-                "está sentindo. O que está acontecendo?"
-            )
+            if awaiting == "queixa_principal":
+                response = "Oi! Pode me contar o que está sentindo."
+            else:
+                response = (
+                    "Oi! Pode continuar de onde parou. Responda à pergunta "
+                    "anterior com suas palavras."
+                )
         elif any(
             phrase in normalized
             for phrase in (
@@ -728,9 +1288,13 @@ class TriageService:
                     "você está sentindo ou o que mais preocupa você?"
                 ),
                 "safety_screen": (
-                    "É uma checagem rápida para não deixar passar algo "
-                    "urgente. Você está com algum dos sinais graves que "
-                    "mencionei agora? Responda sim ou não."
+                    "É uma checagem breve para entender se algo precisa de "
+                    "atenção imediata. O que está acontecendo agora, além da "
+                    "queixa que você contou?"
+                ),
+                "safety_screen_detail": (
+                    "Qual sinal ou sintoma fez você ficar em dúvida? Pode "
+                    "explicar com suas palavras."
                 ),
                 "localizacao": "Em que parte do corpo você sente isso?",
                 "frequencia": "Isso acontece o tempo todo ou aparece e desaparece? Com que frequência?",
@@ -900,15 +1464,17 @@ class TriageService:
                 data[field] = f"{rating.group(1)}/10"
             elif any(
                 value in normalized
-                for value in ("leve", "moderada", "moderado", "intensa", "intenso")
+                for value in (
+                    "leve", "moderada", "moderado", "intensa", "intenso",
+                    "forte", "fortes", "fraca", "fraco",
+                )
             ):
                 data[field] = text[:200]
             else:
                 self._ask(
                     conversation,
                     field,
-                    "Pode informar uma intensidade de 0 a 10 ou dizer "
-                    "“leve”, “moderada” ou “intensa”?",
+                    "A dor parece leve, moderada ou forte?",
                     state="asking_followup",
                 )
                 return False
@@ -1078,13 +1644,44 @@ class TriageService:
         elif data.get("relatou_sem_sintomas_associados"):
             parts.append("Outros sintomas: nenhum relatado.")
 
+        if data.get("verificacao_seguranca") not in (
+            None,
+            "sem_sinal_grave_relatado",
+        ):
+            parts.append(
+                "A checagem de segurança não foi totalmente esclarecida. "
+                "Esta pré-triagem não descarta urgência; se houver piora "
+                "importante ou risco imediato, procure atendimento de urgência."
+            )
+        unresolved_conflicts = [
+            item
+            for item in data.get("contradicoes", [])
+            if not item.get("resolvida")
+        ]
+        if unresolved_conflicts:
+            parts.append(
+                "Uma informação ficou incerta porque houve respostas diferentes. "
+                "Confirme esse dado com um profissional de saúde."
+            )
+        unresolved_uncertainties = [
+            item
+            for item in data.get("respostas_incertas", [])
+            if not item.get("resolvida")
+        ]
+        if unresolved_uncertainties:
+            parts.append(
+                "Uma ou mais respostas ficaram incertas, então alguns dados não "
+                "foram confirmados."
+            )
+
         suggested = specialties["sugeridas_preliminarmente"]
         if suggested:
-            parts.append(
-                "Possível especialidade para avaliação profissional: "
-                + ", ".join(suggested)
-                + ". A indicação é preliminar."
-            )
+            parts.append("Possíveis especialidades preliminares:")
+            for recommendation in specialties.get("justificativas", []):
+                parts.append(
+                    f"{recommendation['especialidade']}: "
+                    f"{recommendation['justificativa']}"
+                )
         else:
             parts.append(
                 "Não há correspondência de especialidade confirmada no "
@@ -1141,19 +1738,52 @@ class TriageService:
         if state:
             conversation["estado"] = state
             conversation["status"] = state
-        messages = conversation.get("mensagens", [])
-        if messages and messages[-1].get("papel") == "user":
-            acknowledgements = (
-                "Entendi, agradeço por explicar.",
-                "Certo, agradeço por me contar.",
-                "Agradeço por compartilhar isso comigo.",
-            )
-            acknowledgement = acknowledgements[
-                sum(item.get("papel") == "user" for item in messages)
-                % len(acknowledgements)
-            ]
-            message = f"{acknowledgement}\n\n{message}"
+        context = conversation.setdefault("contexto_conversacional", {})
+        question_counts = context.setdefault("perguntas_por_campo", {})
+        attempt = question_counts.get(field, 0) + 1
+        previous = context.get("ultima_pergunta") or {}
+        if (
+            previous.get("campo") == field
+            and normalize_text(previous.get("texto", "")) == normalize_text(message)
+        ):
+            message = self._rephrase_question(field, attempt, message)
+        question_counts[field] = attempt
+        question_record = {
+            "campo": field,
+            "texto": message,
+            "tentativa": attempt,
+            "criadoEm": self._now(),
+        }
+        context["ultima_pergunta"] = question_record
+        history = context.setdefault("historico_perguntas", [])
+        history.append(question_record)
+        del history[:-50]
         self._append_message(conversation, "assistant", message)
+
+    @staticmethod
+    def _rephrase_question(field, attempt, previous_text):
+        alternatives = {
+            "safety_screen": (
+                "Além da queixa que você contou, o que mais está acontecendo agora?",
+                "O que está preocupando você neste momento, além dessa queixa?",
+            ),
+            "safety_screen_detail": (
+                "Qual sinal ou sintoma fez você responder assim? Pode dizer com uma palavra.",
+                "Pode me contar o que você está sentindo agora, do seu jeito?",
+            ),
+            "duracao": (
+                "Começou hoje, ontem ou faz mais tempo?",
+                "Você lembra aproximadamente quando isso começou?",
+            ),
+            "associados": (
+                "O que mais você percebeu além da queixa principal?",
+                "Tem outro sintoma junto? Pode me contar qual.",
+            ),
+        }
+        choices = alternatives.get(field)
+        if not choices:
+            return "Pode me contar essa parte de outro jeito?"
+        return choices[(attempt - 2) % len(choices)]
 
     @staticmethod
     def _append_message(conversation, role, content):

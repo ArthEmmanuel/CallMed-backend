@@ -11,6 +11,17 @@ class User(TypedDict, total=False):
     telefone: str
 
 
+class AccessibilityPreferences(TypedDict, total=False):
+    fontSize: str
+    lineSpacing: str
+    theme: str
+    contrast: str
+    colorPalette: str
+    reduceMotion: bool
+    underlineLinks: bool
+    readableFont: bool
+
+
 class Patient(TypedDict, total=False):
     id: int | str
     usuarioId: int | str

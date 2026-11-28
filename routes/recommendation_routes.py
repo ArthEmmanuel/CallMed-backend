@@ -20,7 +20,7 @@ def create_recommendation_blueprint(controller):
         methods=["POST"],
     )
     blueprint.add_url_rule(
-        "/api/medicos/<int:doctor_id>/disponibilidade",
+        "/api/medicos/<string:doctor_id>/disponibilidade",
         "doctor_availability",
         token_required(controller.doctor_availability),
         methods=["GET"],

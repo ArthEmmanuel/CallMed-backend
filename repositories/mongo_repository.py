@@ -17,6 +17,7 @@ COLLECTION_NAMES = {
     "config": "configuracoes",
     "configuracoes_usuario": "configuracoes_usuario",
     "triagens": "triagens",
+    "notificacoes": "notificacoes",
 }
 
 
@@ -26,6 +27,42 @@ class MongoRepository(DataRepository):
             name: getattr(database_module, collection_name)
             for name, collection_name in COLLECTION_NAMES.items()
         }
+        appointments = self._collection("agendamentos")
+        appointments.create_index(
+            [("slotKey", 1)],
+            unique=True,
+            partialFilterExpression={"slotAtivo": True, "slotKey": {"$type": "string"}},
+            name="uniq_active_appointment_slot",
+        )
+        appointments.create_index(
+            [("slotLocks", 1)],
+            unique=True,
+            partialFilterExpression={"slotAtivo": True, "slotLocks": {"$type": "array"}},
+            name="uniq_active_appointment_time_segments",
+        )
+        appointments.create_index(
+            [("clientRequestId", 1)],
+            unique=True,
+            partialFilterExpression={"clientRequestId": {"$type": "string"}},
+            name="uniq_appointment_request_id",
+        )
+        self._collection("configuracoes_usuario").create_index(
+            [("usuarioId", 1), ("tipo", 1)],
+            unique=True,
+            partialFilterExpression={"tipo": "acessibilidade"},
+            name="uniq_accessibility_preferences_per_user",
+        )
+        notifications = self._collection("notificacoes")
+        notifications.create_index(
+            [("usuarioId", 1), ("criadoEm", -1)],
+            name="notifications_recipient_date",
+        )
+        notifications.create_index(
+            [("idempotenciaChave", 1)],
+            unique=True,
+            partialFilterExpression={"idempotenciaChave": {"$type": "string"}},
+            name="uniq_notification_event",
+        )
 
     def get_all(self, collection: str) -> list[dict[str, Any]]:
         return [
