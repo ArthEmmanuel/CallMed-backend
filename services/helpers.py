@@ -11,6 +11,19 @@ def normalize_text(value):
     return str(value).strip().lower()
 
 
+def deduplicate_demo_doctors(doctors):
+    seen_demo_crms = set()
+    result = []
+    for doctor in doctors:
+        crm = str(doctor.get("crm", "")).strip().casefold()
+        if crm.startswith("demo-crm-"):
+            if crm in seen_demo_crms:
+                continue
+            seen_demo_crms.add(crm)
+        result.append(doctor)
+    return result
+
+
 def owns_profile(profile, actor):
     profile_user_id = profile.get("usuarioId")
     if profile_user_id is not None:

@@ -4,7 +4,7 @@ from typing import Any
 from repositories.data_repository import DataRepository
 from services.authorization import is_admin, user_role
 from services.errors import ServiceError
-from services.helpers import owns_profile
+from services.helpers import deduplicate_demo_doctors, owns_profile
 
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -18,7 +18,12 @@ class DirectoryService:
     def list_records(self, collection: str, actor: dict[str, Any]):
         if collection == "pacientes" and not is_admin(actor):
             raise ServiceError("Acesso não autorizado", 403)
-        return self.repository.get_all(collection)
+        records = self.repository.get_all(collection)
+        return (
+            deduplicate_demo_doctors(records)
+            if collection == "medicos"
+            else records
+        )
 
     def save_record(
         self,

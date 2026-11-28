@@ -630,6 +630,80 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(resp.get_json()['recomendacoes'][0]['especialidade'], 'Cardiologia')
         self.assertEqual(resp.get_json()['recomendacoes'][0]['prioridade'], 'especialidade_e_disponibilidade')
 
+    def test_matchmaking_matches_accented_general_practice_specialty(self):
+        response = self.client.post(
+            "/api/matchmaking",
+            json={"paciente_id": 3, "necessidade": "consulta de rotina"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        recommendations = response.get_json()["recomendacoes"]
+        self.assertEqual([2], [item["id"] for item in recommendations])
+
+    def test_matchmaking_lists_duplicate_demo_profiles_once(self):
+        self.repository.collections["medicos"].extend(
+            [
+                {
+                    "id": 90,
+                    "nome": "Dra. Ana Exemplo",
+                    "especialidade": "Cardiologia",
+                    "crm": "DEMO-CRM-001",
+                    "status": "ativo",
+                },
+                {
+                    "id": 91,
+                    "nome": "Dra. Ana Exemplo",
+                    "especialidade": "Cardiologia",
+                    "crm": "demo-crm-001",
+                    "status": "ativo",
+                },
+            ]
+        )
+
+        response = self.client.post(
+            "/api/matchmaking",
+            json={"paciente_id": 3, "necessidade": "dor no peito"},
+        )
+
+        recommendations = response.get_json()["recomendacoes"]
+        demo_records = [
+            item
+            for item in recommendations
+            if item["crm"].casefold() == "demo-crm-001"
+        ]
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(demo_records), 1)
+
+    def test_doctor_directory_lists_duplicate_demo_profiles_once(self):
+        self.repository.collections["medicos"].extend(
+            [
+                {
+                    "id": 90,
+                    "nome": "Dra. Ana Exemplo",
+                    "especialidade": "Cardiologia",
+                    "crm": "DEMO-CRM-001",
+                    "status": "ativo",
+                },
+                {
+                    "id": 91,
+                    "nome": "Dra. Ana Exemplo",
+                    "especialidade": "Cardiologia",
+                    "crm": "demo-crm-001",
+                    "status": "ativo",
+                },
+            ]
+        )
+
+        response = self.client.get("/api/medicos")
+
+        demo_records = [
+            item
+            for item in response.get_json()
+            if item.get("crm", "").casefold() == "demo-crm-001"
+        ]
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(demo_records), 1)
+
     def test_matchmaking_accepts_frontend_fields_and_checks_availability(self):
         resp = self.client.post('/api/matchmaking', json={
             'pacienteId': '3',

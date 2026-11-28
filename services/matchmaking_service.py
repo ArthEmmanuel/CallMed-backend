@@ -1,8 +1,15 @@
+import unicodedata
+
 from repositories.data_repository import DataRepository
 from services.authorization import is_admin
 from services.appointment_service import AppointmentService
 from services.errors import ServiceError
-from services.helpers import as_id, normalize_text, owns_profile
+from services.helpers import (
+    as_id,
+    deduplicate_demo_doctors,
+    normalize_text,
+    owns_profile,
+)
 
 
 MATCH_SPECIALTY_RULES = {
@@ -77,6 +84,15 @@ MATCH_SPECIALTY_RULES = {
 }
 
 
+def _normalize_match_text(value):
+    normalized = normalize_text(value)
+    return "".join(
+        character
+        for character in unicodedata.normalize("NFKD", normalized)
+        if not unicodedata.combining(character)
+    )
+
+
 class MatchmakingService:
     def __init__(self, repository: DataRepository, appointments: AppointmentService):
         self.repository = repository
@@ -101,15 +117,17 @@ class MatchmakingService:
         matched_specialties = self._get_specialty_matches(need, symptoms)
         top_specialties = [specialty for specialty, _ in matched_specialties[:3]]
         doctors = []
-        for doctor in self.repository.get_all("medicos"):
+        for doctor in deduplicate_demo_doctors(
+            self.repository.get_all("medicos")
+        ):
             if normalize_text(doctor.get("status", "ativo")) != "ativo":
                 continue
-            specialty = normalize_text(doctor.get("especialidade", ""))
+            specialty = _normalize_match_text(doctor.get("especialidade", ""))
             score = 0
             specialty_hits = []
 
             for target_specialty, specialty_score in matched_specialties:
-                target = normalize_text(target_specialty)
+                target = _normalize_match_text(target_specialty)
                 if target in specialty or specialty in target:
                     specialty_hits.append((target_specialty, specialty_score))
                     score += 110 + specialty_score
@@ -117,10 +135,13 @@ class MatchmakingService:
                     score += 35 + specialty_score
 
             if any(
-                term in normalize_text(need)
+                term in _normalize_match_text(need)
                 for term in ("dor", "febre", "gripe", "cansaco", "mal estar")
             ) and "clinica geral" in specialty:
                 score += 10
+
+            if not specialty_hits:
+                continue
 
             if date and hour:
                 available = self.appointments.is_slot_available(
@@ -179,20 +200,22 @@ class MatchmakingService:
     def _get_specialty_matches(need, symptoms=None):
         search_terms = []
         if need:
-            search_terms.append(normalize_text(need))
+            search_terms.append(_normalize_match_text(need))
         if symptoms:
             if isinstance(symptoms, str):
-                search_terms.append(normalize_text(symptoms))
+                search_terms.append(_normalize_match_text(symptoms))
             else:
-                search_terms.extend(normalize_text(item) for item in symptoms)
+                search_terms.extend(_normalize_match_text(item) for item in symptoms)
 
         all_terms = " ".join(search_terms)
+        normalized_need = _normalize_match_text(need)
         matches = []
         for specialty, keywords in MATCH_SPECIALTY_RULES.items():
             score = 0
             for keyword in keywords:
-                if keyword in all_terms:
-                    score += 30 if keyword == normalize_text(need) else 20
+                normalized_keyword = _normalize_match_text(keyword)
+                if normalized_keyword in all_terms:
+                    score += 30 if normalized_keyword == normalized_need else 20
             if score > 0:
                 matches.append((specialty, score))
         if not matches:
