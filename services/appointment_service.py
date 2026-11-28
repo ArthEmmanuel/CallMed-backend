@@ -46,6 +46,8 @@ class AppointmentService:
         for camel_key, snake_key in aliases.items():
             if camel_key in appointment and snake_key not in appointment:
                 appointment[snake_key] = appointment[camel_key]
+        if "triagemId" in appointment and "triagem_id" not in appointment:
+            appointment["triagem_id"] = appointment["triagemId"]
 
         if appointment_id is None:
             appointment_id = appointment.get("id")
@@ -100,6 +102,32 @@ class AppointmentService:
         if doctor is None:
             raise ServiceError("Médico não encontrado", 404)
         self._authorize_related(patient, doctor, actor)
+        if hour not in DEFAULT_SLOTS:
+            raise ServiceError(
+                "O horário não pertence à grade padrão da CallMed", 400
+            )
+
+        triage_id = appointment.get("triagemId", appointment.get("triagem_id"))
+        if triage_id == "":
+            triage_id = None
+        if triage_id is not None:
+            triage = self.repository.get_by_id("triagens", triage_id)
+            if triage is None:
+                raise ServiceError("Pré-triagem não encontrada", 404)
+            if triage.get("estado") != "pending_matchmaking":
+                raise ServiceError(
+                    "A pré-triagem não está pronta para vincular um agendamento",
+                    409,
+                )
+            if as_id(triage.get("pacienteId")) != patient_id:
+                raise ServiceError(
+                    "A pré-triagem não pertence ao paciente informado",
+                    400,
+                )
+            if actor and not is_admin(actor) and (
+                str(triage.get("usuarioId")) != str(actor.get("id"))
+            ):
+                raise ServiceError("Acesso não autorizado", 403)
 
         appointment.update(
             {
@@ -119,6 +147,8 @@ class AppointmentService:
                 "status": appointment.get("status") or "agendado",
             }
         )
+        if triage_id is not None:
+            appointment["triagemId"] = triage_id
 
         inactive_statuses = {"cancelado", "cancelada", "concluido", "concluida"}
         if normalize_text(appointment["status"]) not in inactive_statuses and not (
@@ -205,14 +235,21 @@ class AppointmentService:
         return True
 
     def get_availability(self, doctor_id, date, hours):
-        if date:
-            try:
-                datetime.strptime(date, "%Y-%m-%d")
-            except ValueError as error:
-                raise ServiceError("Data inválida; use YYYY-MM-DD", 400) from error
+        if not isinstance(date, str) or not date.strip():
+            raise ServiceError("Informe uma data para consultar horários", 400)
+        try:
+            parsed_date = datetime.strptime(date, "%Y-%m-%d").date()
+        except ValueError as error:
+            raise ServiceError("Data inválida; use YYYY-MM-DD", 400) from error
+        if parsed_date < calendar_date.today():
+            raise ServiceError("A data não pode estar no passado", 400)
         for hour in hours or DEFAULT_SLOTS:
             if not isinstance(hour, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", hour):
                 raise ServiceError("Horário inválido; use HH:MM", 400)
+            if hour not in DEFAULT_SLOTS:
+                raise ServiceError(
+                    "O horário não pertence à grade padrão da CallMed", 400
+                )
         return {
             "medicoId": doctor_id,
             "data": date,

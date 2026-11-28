@@ -306,7 +306,7 @@ aplicam às rotas indicadas como `Token`.
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/clinicas/<clinica_id>` | Admin | Consulta, atualiza ou exclui clínica. |
 | `GET`, `POST` | `/api/especialidades` | Token para leitura; Admin para criação | Lista ou cria especialidades. |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/especialidades/<especialidade_id>` | Token para leitura; Admin para alteração/exclusão | Consulta, atualiza ou exclui especialidade. |
-| `GET`, `POST` | `/api/agendamentos` | Token | Lista agendamentos permitidos ou cria/atualiza agendamento. |
+| `GET`, `POST` | `/api/agendamentos` | Token | Lista agendamentos permitidos ou cria/atualiza agendamento; aceita `triagemId` opcional. |
 | `GET`, `PUT`, `DELETE` | `/api/agendamentos/<agendamento_id>` | Token | Consulta, atualiza ou exclui agendamento permitido. |
 | `GET`, `POST` | `/api/agenda` | Token | Compatibilidade com o contrato legado da agenda. |
 | `DELETE` | `/api/agenda/<agendamento_id>` | Token | Exclui agendamento legado permitido. |
@@ -316,7 +316,7 @@ aplicam às rotas indicadas como `Token`.
 | `GET`, `POST` | `/api/configuracoes-usuario` | Token | Lista as próprias configurações (admin lista todas) ou cria uma configuração vinculada ao usuário autenticado. |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/configuracoes-usuario/<configuracao_id>` | Token | Consulta, atualiza ou exclui configuração própria; admin pode administrar todas. |
 | `POST` | `/api/triagem` | Token | Gera triagem e recomendações. |
-| `POST` | `/api/matchmaking` | Token | Recomenda médicos por necessidade e disponibilidade. |
+| `POST` | `/api/matchmaking` | Token | Recomenda profissionais por necessidade ou triagem concluída (`triagemId`); pode receber `especialidade` selecionada e `data`/`hora`. |
 | `GET`, `POST` | `/api/triagem/conversas` | Token | Lista conversas próprias ou inicia uma nova triagem conversacional. |
 | `GET`, `PATCH`, `DELETE` | `/api/triagem/conversas/<conversa_id>` | Token | Consulta, corrige os campos estruturados ou exclui conversa própria. |
 | `POST` | `/api/triagem/conversas/<conversa_id>/mensagens` | Token | Envia uma resposta e continua a conversa do estado salvo. |
@@ -385,7 +385,7 @@ sem substituir emergência. Uma detecção automática não diagnostica nem excl
 emergências: se houver preocupação, procure avaliação profissional mesmo que
 o sistema não tenha identificado alerta.
 
-As regras de segurança atuais são versionadas (`draft-1`) e apontam para
+As regras de segurança atuais são versionadas (`draft-2`) e apontam para
 referências públicas:
 
 - Ministério da Saúde — [SAMU 192](https://www.gov.br/saude/pt-br/composicao/saes/samu-192),
@@ -398,15 +398,36 @@ referências públicas:
 - CVV — [apoio emocional pelo 188](https://cvv.org.br/).
 
 As associações sintoma/categoria → especialidade são preliminares, baseadas
-nos exemplos deste requisito, não constituem protocolo clínico e ainda exigem
-revisão/aprovação de profissional de saúde. O sistema só mostra uma sugestão
-se encontrar a especialidade nas collections cadastradas de especialidades ou
-de médicos. Não apresenta médicos, não consulta disponibilidade, não confirma
-matchmaking e não agenda. A entrada para a integração futura fica no estado
-`pending_matchmaking`, com os indicadores de disponibilidade e agendamento
-explicitamente falsos. Essa conversa não executa o matchmaking; a busca e o
-agendamento são feitos separadamente pelas rotas `/api/matchmaking` e
-`/api/agendamentos`, disponíveis no frontend React.
+em regras locais versionadas (`draft-2`), não constituem protocolo clínico e
+ainda exigem revisão/aprovação de profissional de saúde. Não há modelo externo
+de linguagem configurado. O texto permanece no backend e no banco do projeto;
+nenhum provedor externo recebe sintomas.
+
+Quando a conversa chega a `pending_matchmaking`, o frontend pode enviar seu
+`triagemId` para `POST /api/matchmaking`. O backend revalida a propriedade e o
+estado da conversa, recalcula as opções a partir do catálogo atual e aceita
+somente uma especialidade sugerida e ainda cadastrada. O usuário também pode
+escolher uma das alternativas exibidas. A busca retorna apenas perfis ativos
+com especialidade correspondente; não calcula percentual de compatibilidade
+nem transforma conveniência em adequação clínica. Sinais de urgência
+identificados interrompem também a busca direta.
+
+Se `data` e `hora` forem enviados juntos, a rota verifica o conflito com
+agendamentos persistidos. Sem ambos, a resposta indica que a disponibilidade
+não foi verificada. O sistema atual não armazena uma escala individual por
+médico: a rota de disponibilidade usa a grade padrão CallMed e considera os
+agendamentos existentes, e consultas só aceitam horários dessa grade.
+Portanto, horários retornados não confirmam a escala externa do profissional;
+confirme com a clínica. O matchmaking informa
+especialidade relacionada, mas não consulta distância, modalidade nem vínculo
+com clínica porque esses critérios não estão representados de forma
+consistente nos perfis usados pela API.
+
+Ao criar uma consulta a partir de uma triagem, o frontend envia `triagemId`.
+A API confirma que a triagem pertence ao mesmo paciente e persiste a referência
+em `agendamentos`, permitindo recuperar a associação sem copiar o histórico
+clínico para o documento da consulta. As consultas continuam sujeitas à
+validação de conflito e à autorização por perfil.
 
 Conversas contêm informação de saúde e devem ser tratadas como dados pessoais
 sensíveis. O deploy deve usar HTTPS, controles de acesso restritos, usuário
@@ -418,6 +439,100 @@ Erros da API são JSON. Códigos relevantes: `400` entrada inválida, `401`
 credenciais/token inválidos ou ausentes, `403` sem permissão, `404` recurso
 inexistente, `409` conflito/duplicidade e `500` erro interno. Stack traces e
 segredos não são enviados na resposta.
+
+### CallMed AI: arquitetura e decisão do provedor
+
+O CallMed mantém a orquestração e as regras no backend: `TriageService`
+controla o contexto e as perguntas; `triage_rules.py` normaliza relatos,
+extrai campos, aplica a checagem de alertas e relaciona categorias às
+especialidades cadastradas; `MatchmakingService` volta a validar a seleção
+contra o catálogo e os profissionais ativos. `services/ai_provider.py` define
+o contrato substituível de interpretação semântica. O modelo pode extrair
+somente campos de relato e sugerir qual campo perguntar a seguir. Ele não
+classifica urgência, não escolhe médicos, não define horários e não agenda.
+
+O modo padrão `AI_PROVIDER=rules` usa somente as regras locais já existentes e
+é identificado pela API como `regras_locais`; não representa uma chamada a um
+LLM. O candidato externo implementado é OpenAI Responses API, com saída
+estruturada em JSON Schema, validação independente no backend e `store=false`.
+O adapter envia apenas a mensagem atual e um conjunto pequeno de campos já
+coletados, sem IDs de paciente, e remove e-mails, telefones e CPFs detectáveis.
+Isso reduz dados enviados, mas não garante anonimização completa.
+
+Quando esse provedor está habilitado, cada conversa pede autorização antes
+da coleta de sintomas para interpretação externa. Depois do aceite, a mensagem
+atual e os campos clínicos selecionados do relato podem ser enviados; a resposta
+de consentimento não é enviada. Se a pessoa recusar, a conversa segue com regras
+locais. Uma resposta ambígua não libera o provedor e não fica salva como relato.
+O paciente também pode revogar a autorização durante a conversa; as mensagens
+seguintes usam somente regras locais. O operador ainda precisa habilitar
+`AI_EXTERNAL_DATA_APPROVED` no Railway; essa trava não substitui a autorização
+de cada paciente.
+
+#### Escolha e limitações da avaliação
+
+O requisito de implantação em nuvem exclui Ollama/modelos locais. Não há
+credencial de IA configurada neste ambiente, portanto não foi possível medir
+qualidade real em português brasileiro, latência ou custo, nem executar uma
+requisição externa. `gpt-4.1-mini` é apenas o modelo candidato configurável,
+não um modelo validado para uso clínico. Google Gemini e Anthropic Claude também
+documentam saída estruturada; sem credenciais e avaliação no mesmo conjunto
+sintético, não há evidência para declarar um vencedor por qualidade. A escolha
+do adapter OpenAI reduz a integração inicial a um provedor e permite saída
+estruturada no Responses API. Custos dependem do modelo, volume e tamanho das
+mensagens; consulte a [tabela oficial de preços](https://openai.com/api/pricing/)
+antes de habilitar e defina limites/orçamento no projeto.
+
+As referências consultadas em 2026-11-27 documentam saída JSON com schema na
+[OpenAI](https://platform.openai.com/docs/guides/structured-outputs), no
+[Gemini](https://ai.google.dev/gemini-api/docs/structured-output) e no
+[Claude](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
+Para OpenAI API, o material de dados informa retenção padrão de logs de abuso
+por até 30 dias; controles de retenção reduzida dependem de elegibilidade e
+aprovação ([controles de dados](https://platform.openai.com/docs/guides/your-data)).
+O contrato de serviços exige Healthcare Addendum antes de processar dados que
+se enquadrem como PHI sob HIPAA. Isso não substitui a análise do controlador
+sobre LGPD, consentimento, transferência internacional, retenção e base legal
+para dados sensíveis brasileiros
+([Services Agreement](https://openai.com/policies/services-agreement/)).
+
+Não há corpus clínico revisado e versionado para RAG neste repositório. As
+URLs oficiais em `SOURCES` são referências de segurança, não documentos
+ingeridos nem uma base de conhecimento pesquisável. As regras de associação
+entre sintomas e especialidades são rascunhos internos (`draft-2`) e aguardam
+revisão profissional. Um RAG não foi criado com buscas ou documentos aleatórios;
+ele só deve ser adicionado depois de aprovar, versionar e registrar a origem de
+um corpus clínico adequado. A checagem de urgência também permanece rascunho e
+não foi validada por profissional de saúde.
+
+#### Configuração e falhas
+
+Para desenvolvimento, mantenha `AI_PROVIDER=rules`. Para habilitar o candidato
+externo no Railway, configure no ambiente privado do backend:
+
+```text
+AI_PROVIDER=openai
+OPENAI_API_KEY=<chave fornecida pelo responsável do projeto>
+OPENAI_MODEL=gpt-4.1-mini
+AI_EXTERNAL_DATA_APPROVED=true
+```
+
+`AI_EXTERNAL_DATA_APPROVED=true` é uma trava operacional, não uma certificação
+de conformidade nem substitui o consentimento explícito pedido em cada conversa.
+Só a habilite após revisar contrato, privacidade, base legal, retenção e
+controles de acesso para o uso pretendido. Nunca
+configure a chave no React ou no repositório. O `.env.example` contém apenas
+nomes e placeholders. Sem a chave ou sem a aprovação explícita, o provedor
+externo não inicia; a aplicação não finge uma resposta de IA. Timeout, limite
+de requisições, erro do provedor ou JSON inválido retornam `503`, não aplicam
+uma interpretação e preservam a conversa já salva. O texto submetido continua
+no campo do frontend para que o paciente possa tentar novamente.
+
+Sem provedor externo, testes unitários usam interpretações sintéticas somente
+em mocks e validam schema, redaction, integração e falha. Eles não comprovam
+qualidade semântica do modelo. Antes de produção, execute uma avaliação cega com
+casos sintéticos aprovados por profissionais e uma conta/API autorizada; não
+use dados reais de pacientes para esse benchmark.
 
 ## Exemplos de uso
 

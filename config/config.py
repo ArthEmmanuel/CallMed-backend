@@ -22,6 +22,7 @@ def load_config():
     try:
         port = int(os.getenv("API_PORT", "5000"))
         token_max_age = int(os.getenv("TOKEN_MAX_AGE_SECONDS", "3600"))
+        ai_timeout = int(os.getenv("AI_REQUEST_TIMEOUT_SECONDS", "12"))
     except ValueError as error:
         raise RuntimeError("API_PORT e TOKEN_MAX_AGE_SECONDS devem ser inteiros") from error
 
@@ -31,6 +32,8 @@ def load_config():
         raise RuntimeError(
             "TOKEN_MAX_AGE_SECONDS deve estar entre 60 e 604800"
         )
+    if not 1 <= ai_timeout <= 60:
+        raise RuntimeError("AI_REQUEST_TIMEOUT_SECONDS deve ficar entre 1 e 60")
 
     return {
         "API_HOST": os.getenv("API_HOST", "127.0.0.1"),
@@ -44,4 +47,14 @@ def load_config():
         "DATABASE_PROJECT_PATH": os.getenv("DATABASE_PROJECT_PATH"),
         "MONGO_URI": os.getenv("MONGO_URI"),
         "DB_NAME": os.getenv("DB_NAME", "callmed"),
+        "AI_PROVIDER": os.getenv("AI_PROVIDER", "rules"),
+        "AI_REQUEST_TIMEOUT_SECONDS": ai_timeout,
+        "AI_EXTERNAL_DATA_APPROVED": os.getenv(
+            "AI_EXTERNAL_DATA_APPROVED", "false"
+        ).lower() in {"1", "true", "yes"},
+        "OPENAI_API_KEY": os.getenv("OPENAI_API_KEY"),
+        "OPENAI_MODEL": os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
+        "OPENAI_BASE_URL": os.getenv(
+            "OPENAI_BASE_URL", "https://api.openai.com/v1"
+        ),
     }

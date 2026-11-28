@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from repositories.data_repository import DataRepository
 from services.authorization import is_admin, user_role
+from services.ai_provider import AIProviderError
 from services.errors import ServiceError
 from services.triage_rules import (
     FOLLOW_UP_FIELDS,
@@ -11,11 +12,13 @@ from services.triage_rules import (
     RULES_VERSION,
     SAFETY_SCREEN_QUESTION,
     SOURCES,
+    SOURCES_REVIEWED_ON,
     URGENT_RESPONSE,
     classify_categories,
     detect_urgent_signals,
     infer_fields,
     normalize_text,
+    normalize_symptom_text,
     suggest_registered_specialties,
 )
 
@@ -28,7 +31,9 @@ NO_ANSWERS = {"nao", "não", "n", "nenhum", "nenhuma"}
 CORRECTABLE_FIELDS = {
     "queixa_principal",
     "localizacao",
+    "circunstancias",
     "duracao",
+    "frequencia",
     "intensidade",
     "evolucao",
     "sintomas_associados",
@@ -37,8 +42,9 @@ CORRECTABLE_FIELDS = {
 
 
 class TriageService:
-    def __init__(self, repository: DataRepository):
+    def __init__(self, repository: DataRepository, ai_provider=None):
         self.repository = repository
+        self.ai_provider = ai_provider
 
     def create_conversation(self, actor, patient_id=None):
         if not is_admin(actor) and user_role(actor) != "paciente":
@@ -46,18 +52,28 @@ class TriageService:
 
         patient = self._resolve_patient(actor, patient_id)
         now = self._now()
+        requires_external_consent = bool(
+            getattr(self.ai_provider, "requires_external_consent", False)
+        )
+        initial_state = (
+            "consent_review" if requires_external_consent else "collecting_symptoms"
+        )
         conversation = {
             "id": uuid4().hex,
             "usuarioId": actor.get("id"),
             "pacienteId": patient.get("id"),
-            "status": "collecting_symptoms",
-            "estado": "collecting_symptoms",
-            "aguardando": "queixa_principal",
+            "status": initial_state,
+            "estado": initial_state,
+            "aguardando": (
+                "consentimento_ia" if requires_external_consent else "queixa_principal"
+            ),
             "dados": {
                 "queixa_principal": None,
                 "categorias": [],
                 "localizacao": None,
+                "circunstancias": None,
                 "duracao": None,
+                "frequencia": None,
                 "intensidade": None,
                 "evolucao": None,
                 "sintomas_associados": [],
@@ -71,6 +87,23 @@ class TriageService:
                 "modalidade": None,
             },
             "regra_triagem": RULES_VERSION,
+            "base_conhecimento": {
+                "versao_regras": RULES_VERSION,
+                "fontes_oficiais_consultadas_em": SOURCES_REVIEWED_ON,
+                "validacao_clinica": "pendente_revisao_profissional",
+            },
+            "motor_interpretacao": {
+                "provedor": (
+                    "aguardando_consentimento"
+                    if requires_external_consent
+                    else getattr(self.ai_provider, "name", "regras_locais")
+                ),
+                "modelo": (
+                    None
+                    if requires_external_consent
+                    else getattr(self.ai_provider, "model", None)
+                ),
+            },
             "fontes_seguranca": SOURCES,
             "mensagens": [],
             "criadoEm": now,
@@ -84,11 +117,32 @@ class TriageService:
             "diagnóstico e não substitui avaliação profissional. Se não souber "
             "alguma resposta, pode dizer “não sei”.",
         )
-        self._ask(
-            conversation,
-            "queixa_principal",
-            "O que você está sentindo ou qual é a sua principal preocupação?",
-        )
+        if requires_external_consent:
+            conversation["consentimento_provedor_externo"] = {
+                "status": "pendente",
+                "provedor": getattr(self.ai_provider, "name", "externo"),
+                "solicitadoEm": now,
+            }
+            provider_label = getattr(self.ai_provider, "name", "provedor externo").title()
+            self._ask(
+                conversation,
+                "consentimento_ia",
+                f"Para usar a interpretação semântica, o CallMed enviará à {provider_label} "
+                "a mensagem que você escrever e alguns campos do relato já coletados. "
+                "O sistema não acrescenta seu nome ou ID cadastrado e tenta remover "
+                "CPF, telefone e e-mail detectáveis, mas o texto que você escrever "
+                "ainda pode conter informações que identifiquem você. A conversa "
+                "também fica salva no CallMed. Você pode recusar e seguir somente "
+                "com regras locais. Isso não é atendimento médico. Autoriza esse "
+                "envio? Responda sim ou não.",
+                state="consent_review",
+            )
+        else:
+            self._ask(
+                conversation,
+                "queixa_principal",
+                "O que você está sentindo ou qual é a sua principal preocupação?",
+            )
         self.repository.insert("triagens", conversation)
         return conversation
 
@@ -147,7 +201,9 @@ class TriageService:
         if "queixa_principal" in corrections:
             for field in (
                 "localizacao",
+                "circunstancias",
                 "duracao",
+                "frequencia",
                 "intensidade",
                 "evolucao",
                 "sintomas_associados",
@@ -235,20 +291,48 @@ class TriageService:
             )
 
         self._append_message(conversation, "user", text)
+        awaiting = conversation.get("aguardando")
         alerts = detect_urgent_signals(text)
         if alerts:
             return self._set_urgent_referral(conversation, alerts)
 
+        if awaiting == "consentimento_ia":
+            return self._handle_external_consent(conversation, text)
+
+        if (
+            (conversation.get("consentimento_provedor_externo") or {}).get("status")
+            == "aceito"
+            and self._requests_external_consent_revocation(text)
+        ):
+            return self._revoke_external_consent(conversation, awaiting)
+
         if self._respond_to_conversational_intent(conversation, text):
             return self._save(conversation)
 
-        awaiting = conversation.get("aguardando")
         data = conversation["dados"]
+        interpretation = None
+        can_use_external_interpretation = self._external_interpretation_enabled(
+            conversation
+        )
+        if can_use_external_interpretation and awaiting in {
+            "queixa_principal",
+            "resumo_correcao",
+            *QUESTIONS.keys(),
+        }:
+            try:
+                interpretation = self.ai_provider.interpret(text, data)
+            except AIProviderError as error:
+                # Do not commit the submitted message if semantic analysis failed.
+                conversation["mensagens"].pop()
+                raise ServiceError(str(error), 503) from None
+        elif awaiting in {"queixa_principal", "resumo_correcao", *QUESTIONS.keys()}:
+            self._record_rule_interpretation(conversation, text)
 
         if awaiting == "queixa_principal":
             data["queixa_principal"] = text
             data["categorias"] = classify_categories(text)
             self._extract_unsolicited_fields(data, text)
+            self._apply_ai_interpretation(conversation, interpretation)
             self._ask(
                 conversation,
                 "safety_screen",
@@ -282,11 +366,14 @@ class TriageService:
         elif awaiting in QUESTIONS:
             if self._store_follow_up_answer(conversation, awaiting, text):
                 self._extract_unsolicited_fields(data, text)
+                self._apply_ai_interpretation(conversation, interpretation)
                 self._advance_symptoms(conversation)
         elif awaiting == "confirmar_resumo":
             answer = normalize_text(text)
             if answer in YES_ANSWERS or answer.startswith("sim "):
                 data["confirmacao_resumo"] = True
+                for item in conversation.get("interpretacoes", []):
+                    item["confirmada_pelo_paciente"] = True
                 conversation["preferencias"] = {
                     **conversation["preferencias"],
                     "data_desejada": None,
@@ -320,13 +407,16 @@ class TriageService:
             data["queixa_principal"] = text
             data["categorias"] = classify_categories(text)
             data["localizacao"] = None
+            data["circunstancias"] = None
             data["duracao"] = None
+            data["frequencia"] = None
             data["intensidade"] = None
             data["evolucao"] = None
             data["sintomas_associados"] = []
             data["impacto"] = None
             data["confirmacao_resumo"] = False
             self._extract_unsolicited_fields(data, text)
+            self._apply_ai_interpretation(conversation, interpretation)
             self._ask(
                 conversation,
                 "safety_screen",
@@ -339,6 +429,190 @@ class TriageService:
             raise ServiceError("Estado de conversa inválido", 409)
 
         return self._save(conversation)
+
+    def _handle_external_consent(self, conversation, text):
+        answer = normalize_text(text)
+        consent = conversation["consentimento_provedor_externo"]
+        if answer in {
+            "sim",
+            "s",
+            "yes",
+            "autorizo",
+            "concordo",
+            "aceito",
+            "pode enviar",
+        } or answer.startswith("sim "):
+            consent["status"] = "aceito"
+            consent["respondidoEm"] = self._now()
+            conversation["motor_interpretacao"] = {
+                "provedor": getattr(self.ai_provider, "name", "provedor_externo"),
+                "modelo": getattr(self.ai_provider, "model", None),
+            }
+            self._ask(
+                conversation,
+                "queixa_principal",
+                "O que você está sentindo ou qual é a sua principal preocupação?",
+                state="collecting_symptoms",
+            )
+        elif (
+            answer in {"nao", "n", "no", "recuso", "nao autorizo"}
+            or answer.startswith("nao ")
+            or answer == "prefiro regras locais"
+        ):
+            consent["status"] = "recusado"
+            consent["respondidoEm"] = self._now()
+            conversation["motor_interpretacao"] = {
+                "provedor": "regras_locais",
+                "modelo": None,
+            }
+            self._ask(
+                conversation,
+                "queixa_principal",
+                "Tudo bem. Vou seguir somente com as regras locais do CallMed. "
+                "O que você está sentindo ou qual é a sua principal preocupação?",
+                state="collecting_symptoms",
+            )
+        else:
+            # Do not retain symptom details typed before the patient has chosen
+            # whether to send triage text to an external provider.
+            conversation["mensagens"].pop()
+            self._ask(
+                conversation,
+                "consentimento_ia",
+                "Para continuar com a interpretação semântica, responda "
+                "sim para autorizar o envio à provedora externa ou não para "
+                "seguir somente com as regras locais.",
+                state="consent_review",
+            )
+        return self._save(conversation)
+
+    @staticmethod
+    def _requests_external_consent_revocation(text):
+        normalized = normalize_text(text)
+        revocation_phrases = (
+            "revogar consentimento",
+            "revogar o consentimento",
+            "cancelar consentimento",
+            "cancelar o consentimento",
+            "nao quero mais enviar",
+            "nao quero enviar mais",
+            "pare de enviar",
+            "nao envie mais",
+            "nao autorizo mais",
+            "retirar autorizacao",
+            "interromper envio externo",
+        )
+        return any(phrase in normalized for phrase in revocation_phrases)
+
+    def _revoke_external_consent(self, conversation, awaiting):
+        consent = conversation["consentimento_provedor_externo"]
+        consent["status"] = "revogado"
+        consent["revogadoEm"] = self._now()
+        conversation["motor_interpretacao"] = {
+            "provedor": "regras_locais",
+            "modelo": None,
+        }
+        question = QUESTIONS.get(awaiting)
+        if awaiting == "queixa_principal":
+            question = (
+                "O que você está sentindo ou qual é a sua principal preocupação?"
+            )
+        elif awaiting == "resumo_correcao":
+            question = "Qual informação do resumo está incorreta e qual deve ser o valor correto?"
+        self._ask(
+            conversation,
+            awaiting,
+            "O envio ao provedor externo foi interrompido. A conversa seguirá "
+            "somente com regras locais. " + (question or "Pode continuar respondendo a pergunta anterior."),
+            state=conversation.get("estado"),
+        )
+        return self._save(conversation)
+
+    def _external_interpretation_enabled(self, conversation):
+        if not self.ai_provider:
+            return False
+        if not getattr(self.ai_provider, "requires_external_consent", False):
+            return True
+        consent = conversation.get("consentimento_provedor_externo") or {}
+        return consent.get("status") == "aceito"
+
+    def _apply_ai_interpretation(self, conversation, interpretation):
+        if not interpretation:
+            return
+
+        data = conversation["dados"]
+        category_suggestions = [
+            category
+            for category in interpretation["categories"]
+            if category != "geral"
+        ]
+        if category_suggestions:
+            current = [
+                category
+                for category in (data.get("categorias") or [])
+                if category != "geral"
+            ]
+            data["categorias"] = list(
+                dict.fromkeys(current + category_suggestions)
+            )
+
+        inferred = {}
+        field_map = {
+            "body_region": "localizacao",
+            "duration": "duracao",
+            "frequency": "frequencia",
+            "intensity": "intensidade",
+            "evolution": "evolucao",
+            "circumstances": "circunstancias",
+        }
+        for source, target in field_map.items():
+            value = interpretation[source]
+            if value is not None and data.get(target) in (None, "", []):
+                data[target] = value
+                inferred[target] = value
+
+        associated = interpretation["associated_symptoms"]
+        if associated:
+            current = data.get("sintomas_associados") or []
+            data["sintomas_associados"] = list(
+                dict.fromkeys(current + associated)
+            )
+            inferred["sintomas_associados"] = associated
+
+        history = conversation.setdefault("interpretacoes", [])
+        history.append(
+            {
+                "provedor": getattr(self.ai_provider, "name", "configurado"),
+                "modelo": getattr(self.ai_provider, "model", None),
+                "texto_normalizado": interpretation["normalized_text"],
+                "categorias_inferidas": category_suggestions,
+                "campos_inferidos": inferred,
+                "proxima_pergunta_sugerida": interpretation["next_field"],
+                "incerta": interpretation["uncertain"],
+                "confirmada_pelo_paciente": False,
+                "criadoEm": self._now(),
+            }
+        )
+        del history[:-20]
+
+    def _record_rule_interpretation(self, conversation, text):
+        categories = classify_categories(text)
+        fields = infer_fields(text)
+        history = conversation.setdefault("interpretacoes", [])
+        history.append(
+            {
+                "provedor": "regras_locais",
+                "modo": "heuristico",
+                "texto_normalizado": normalize_symptom_text(text),
+                "categorias_inferidas": categories,
+                "campos_inferidos": fields,
+                "proxima_pergunta_sugerida": None,
+                "incerta": categories == ["geral"],
+                "confirmada_pelo_paciente": False,
+                "criadoEm": self._now(),
+            }
+        )
+        del history[:-20]
 
     def _respond_to_conversational_intent(self, conversation, text):
         normalized = normalize_text(text)
@@ -459,7 +733,9 @@ class TriageService:
                     "mencionei agora? Responda sim ou não."
                 ),
                 "localizacao": "Em que parte do corpo você sente isso?",
+                "frequencia": "Isso acontece o tempo todo ou aparece e desaparece? Com que frequência?",
                 "duracao": "Quando começou? Pode responder, por exemplo, “hoje” ou “há alguns dias”.",
+                "circunstancias": QUESTIONS["circunstancias"],
                 "intensidade": "A intensidade parece leve, moderada ou intensa? Se preferir, use uma escala de 0 a 10.",
                 "evolucao": "Desde que começou, está melhorando, piorando ou continua igual?",
                 "associados": "Além disso, percebeu algum outro sintoma? Você pode dizer “nenhum” ou “não sei”.",
@@ -523,6 +799,26 @@ class TriageService:
             for field in FOLLOW_UP_FIELDS.get(category, FOLLOW_UP_FIELDS["geral"]):
                 if field not in follow_ups:
                     follow_ups.append(field)
+        latest_interpretation = next(
+            iter(reversed(conversation.get("interpretacoes", []))),
+            {},
+        )
+        suggested_field = latest_interpretation.get(
+            "proxima_pergunta_sugerida"
+        )
+        if suggested_field in QUESTIONS:
+            if suggested_field in follow_ups:
+                follow_ups.remove(suggested_field)
+            follow_ups.insert(0, suggested_field)
+        if (
+            data.get("categorias") == ["geral"]
+            and latest_interpretation.get("incerta")
+            and self._needs_location_clarification(
+                data.get("queixa_principal", "")
+            )
+            and "localizacao" not in follow_ups
+        ):
+            follow_ups.insert(0, "localizacao")
         follow_ups = follow_ups[:4]
 
         for field in follow_ups:
@@ -560,6 +856,32 @@ class TriageService:
             state="triage_summary",
         )
 
+    @staticmethod
+    def _needs_location_clarification(text):
+        normalized = normalize_text(text)
+        if any(
+            phrase in normalized
+            for phrase in (
+                "consulta de rotina",
+                "consulta preventiva",
+                "checkup",
+                "check up",
+            )
+        ):
+            return False
+        return any(
+            phrase in normalized
+            for phrase in (
+                "nao sei explicar",
+                "sensacao estranha",
+                "uma coisa estranha",
+                "sinto algo estranho",
+                "sinto uma coisa estranha",
+                "so sei que esta incomodando",
+                "so sei que incomoda",
+            )
+        )
+
     def _store_follow_up_answer(self, conversation, field, text):
         data = conversation["dados"]
         normalized = normalize_text(text)
@@ -591,6 +913,8 @@ class TriageService:
                 )
                 return False
         elif field == "evolucao":
+            data[field] = text[:200]
+        elif field == "circunstancias":
             data[field] = text[:200]
         elif field == "associados":
             if normalized in {"nenhum", "nenhuma"} or normalized.startswith(
@@ -734,7 +1058,9 @@ class TriageService:
         ]
         for label, key in (
             ("Localização", "localizacao"),
+            ("Circunstância relatada", "circunstancias"),
             ("Duração", "duracao"),
+            ("Frequência", "frequencia"),
             ("Intensidade informada", "intensidade"),
             ("Evolução", "evolucao"),
             ("Impacto na rotina", "impacto"),
@@ -769,7 +1095,9 @@ class TriageService:
             data.get(field) not in (None, "", [])
             for field in (
                 "localizacao",
+                "circunstancias",
                 "duracao",
+                "frequencia",
                 "intensidade",
                 "evolucao",
                 "sintomas_associados",

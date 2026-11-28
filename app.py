@@ -23,6 +23,7 @@ from services import (
     TriageService,
     UserService,
 )
+from services.ai_provider import create_ai_provider
 from services.errors import ServiceError
 
 
@@ -69,7 +70,12 @@ def create_app(config_overrides=None, repository=None):
         matchmaking=MatchmakingService(data_repository, appointments),
         auth=auth,
     )
-    triage_controller = TriageController(TriageService(data_repository))
+    triage_controller = TriageController(
+        TriageService(
+            data_repository,
+            ai_provider=create_ai_provider(app.config),
+        )
+    )
 
     app.register_blueprint(create_system_blueprint(controller))
     app.register_blueprint(create_user_blueprint(controller))

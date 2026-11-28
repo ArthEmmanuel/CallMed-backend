@@ -129,6 +129,7 @@ def normalize_appointment(appointment):
         "pacienteTelefone": "paciente_telefone",
         "medicoNome": "medico_nome",
         "medicoEspecialidade": "medico_especialidade",
+        "triagemId": "triagem_id",
     }
     for camel_key, snake_key in aliases.items():
         if camel_key not in item and snake_key in item:

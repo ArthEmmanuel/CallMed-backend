@@ -1,5 +1,7 @@
 import os
+import json
 import unittest
+from urllib.error import HTTPError
 from copy import deepcopy
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -11,6 +13,19 @@ with patch.dict(os.environ, {"SECRET_KEY": "test-secret-key-for-callmed"}):
 
 from repositories.database_module import load_database_module
 from repositories.mongo_repository import MongoRepository
+from services.triage_rules import (
+    classify_categories,
+    detect_urgent_signals,
+    infer_fields,
+)
+from services.ai_provider import (
+    AIProviderError,
+    OpenAIProvider,
+    create_ai_provider,
+    validate_interpretation,
+)
+from services.errors import ServiceError
+from services.triage_service import TriageService
 from werkzeug.security import check_password_hash
 
 
@@ -204,6 +219,33 @@ class BackendTests(unittest.TestCase):
         self.client.environ_base["HTTP_AUTHORIZATION"] = (
             f"Bearer {login.get_json()['token']}"
         )
+
+    def create_pending_triage(self):
+        created = self.client.post(
+            "/api/triagem/conversas",
+            json={"pacienteId": 3},
+        )
+        self.assertEqual(created.status_code, 201)
+        conversation_id = created.get_json()["id"]
+        response = None
+        for message in (
+            "consulta de rotina",
+            "não",
+            "não sei",
+            "não sei",
+            "não sei",
+            "sim",
+            "sem preferência",
+            "sem preferência",
+            "sem preferência",
+        ):
+            response = self.client.post(
+                f"/api/triagem/conversas/{conversation_id}/mensagens",
+                json={"mensagem": message},
+            )
+            self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["estado"], "pending_matchmaking")
+        return response.get_json()
 
     def test_health(self):
         resp = self.client.get('/api/health')
@@ -411,7 +453,7 @@ class BackendTests(unittest.TestCase):
                 "pacienteId": 3,
                 "medicoId": 4,
                 "data": (date.today() + timedelta(days=30)).isoformat(),
-                "hora": "09:30",
+                "hora": "09:00",
             },
         )
         self.assertEqual(appointment.status_code, 201)
@@ -511,7 +553,7 @@ class BackendTests(unittest.TestCase):
                 'pacienteId': 3,
                 'medicoId': 4,
                 'data': future_date,
-                'hora': '09:30',
+                'hora': '09:00',
                 'observacoes': 'Consulta de acompanhamento',
             },
         )
@@ -532,7 +574,7 @@ class BackendTests(unittest.TestCase):
                 'pacienteId': 3,
                 'medicoId': 4,
                 'data': future_date,
-                'hora': '09:30',
+                'hora': '09:00',
             },
         )
         self.assertEqual(conflict.status_code, 409)
@@ -563,7 +605,7 @@ class BackendTests(unittest.TestCase):
                 'pacienteId': 999,
                 'medicoId': 4,
                 'data': future_date,
-                'hora': '09:30',
+                'hora': '09:00',
             },
         )
         self.assertEqual(missing_patient.status_code, 404)
@@ -574,10 +616,26 @@ class BackendTests(unittest.TestCase):
                 'pacienteId': 3,
                 'medicoId': 999,
                 'data': future_date,
-                'hora': '09:30',
+                'hora': '09:00',
             },
         )
         self.assertEqual(missing_doctor.status_code, 404)
+
+        invalid_slot = self.client.post(
+            "/api/agendamentos",
+            json={
+                "pacienteId": 3,
+                "medicoId": 4,
+                "data": future_date,
+                "hora": "09:30",
+            },
+        )
+        self.assertEqual(invalid_slot.status_code, 400)
+
+        invalid_availability_slot = self.client.get(
+            f"/api/medicos/4/disponibilidade?data={future_date}&hora=09:30"
+        )
+        self.assertEqual(invalid_availability_slot.status_code, 400)
 
     def test_admin_crud(self):
         admins = self.client.get('/api/administradores')
@@ -617,11 +675,12 @@ class BackendTests(unittest.TestCase):
         )
 
     def test_matchmaking(self):
+        future_date = (date.today() + timedelta(days=30)).isoformat()
         resp = self.client.post('/api/matchmaking', json={
             'paciente_id': 3,
-            'necessidade': 'dor no peito e falta de ar',
-            'sintomas': ['dor no peito', 'falta de ar'],
-            'data': '2026-09-22',
+            'necessidade': 'palpitações',
+            'sintomas': ['palpitações'],
+            'data': future_date,
             'hora': '14:00'
         })
         self.assertEqual(resp.status_code, 200)
@@ -629,6 +688,35 @@ class BackendTests(unittest.TestCase):
         self.assertGreater(len(resp.get_json()['recomendacoes']), 0)
         self.assertEqual(resp.get_json()['recomendacoes'][0]['especialidade'], 'Cardiologia')
         self.assertEqual(resp.get_json()['recomendacoes'][0]['prioridade'], 'especialidade_e_disponibilidade')
+
+    def test_matchmaking_returns_only_optional_profile_details_from_catalog_data(self):
+        doctor = self.repository.collections["medicos"][1]
+        doctor.update(
+            {
+                "fotoUrl": "https://example.test/doctor.png",
+                "clinicaNome": "Clínica Centro",
+                "localizacao": "São Paulo",
+                "modalidade": "presencial",
+                "formacao": ["Residência cadastrada"],
+                "experiencia": "Experiência informada no perfil",
+            }
+        )
+
+        response = self.client.post(
+            "/api/matchmaking",
+            json={"paciente_id": 3, "necessidade": "palpitações"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        recommendation = next(
+            item
+            for item in response.get_json()["recomendacoes"]
+            if item["id"] == 4
+        )
+        self.assertEqual(recommendation["fotoUrl"], doctor["fotoUrl"])
+        self.assertEqual(recommendation["clinicaNome"], doctor["clinicaNome"])
+        self.assertEqual(recommendation["formacao"], doctor["formacao"])
+        self.assertNotIn("biografia", recommendation)
 
     def test_matchmaking_matches_accented_general_practice_specialty(self):
         response = self.client.post(
@@ -705,20 +793,225 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(len(demo_records), 1)
 
     def test_matchmaking_accepts_frontend_fields_and_checks_availability(self):
+        future_date = (date.today() + timedelta(days=30)).isoformat()
         resp = self.client.post('/api/matchmaking', json={
             'pacienteId': '3',
-            'necessidade': 'dor no peito',
-            'sintomas': ['falta de ar'],
-            'data': '2026-09-22',
+            'necessidade': 'palpitações',
+            'sintomas': ['palpitações'],
+            'data': future_date,
             'hora': '14:00'
         })
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.get_json()['recomendacoes'][0]['id'], 4)
 
-        disponibilidade = self.client.get('/api/medicos/2/disponibilidade?data=2025-10-15')
+        availability_date = (date.today() + timedelta(days=30)).isoformat()
+        disponibilidade = self.client.get(
+            f'/api/medicos/2/disponibilidade?data={availability_date}'
+        )
         self.assertEqual(disponibilidade.status_code, 200)
-        horario = next(item for item in disponibilidade.get_json()['horarios'] if item['hora'] == '14:00')
-        self.assertFalse(horario['disponivel'])
+        self.assertTrue(
+            next(
+                item
+                for item in disponibilidade.get_json()['horarios']
+                if item['hora'] == '14:00'
+            )['disponivel']
+        )
+
+    def test_matchmaking_does_not_invent_specialties_or_compatibility_scores(self):
+        response = self.client.post(
+            "/api/matchmaking",
+            json={
+                "paciente_id": 3,
+                "necessidade": "necessidade sem área definida",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        result = response.get_json()
+        self.assertEqual(result["triagem"]["especialidades_sugeridas"], [])
+        self.assertEqual(result["recomendacoes"], [])
+
+        routine = self.client.post(
+            "/api/matchmaking",
+            json={"paciente_id": 3, "necessidade": "consulta de rotina"},
+        ).get_json()
+        recommendation = routine["recomendacoes"][0]
+        self.assertNotIn("score", recommendation)
+        self.assertIsNone(recommendation["disponivel"])
+        self.assertFalse(recommendation["disponibilidade"]["verificada"])
+
+    def test_matchmaking_blocks_urgent_symptoms_outside_conversation(self):
+        response = self.client.post(
+            "/api/matchmaking",
+            json={
+                "paciente_id": 3,
+                "necessidade": "dor no peito e falta de ar",
+                "sintomas": ["dor no peito", "falta de ar"],
+            },
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("192", response.get_json()["erro"])
+
+    def test_matchmaking_uses_confirmed_triage_and_validates_selected_specialty(self):
+        triage = self.create_pending_triage()
+        triage_id = triage["id"]
+
+        response = self.client.post(
+            "/api/matchmaking",
+            json={
+                "triagemId": triage_id,
+                "especialidade": "Clínica Geral",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        result = response.get_json()
+        self.assertEqual(result["triagem"]["id"], triage_id)
+        self.assertEqual(
+            [item["id"] for item in result["recomendacoes"]],
+            [2],
+        )
+        self.assertEqual(
+            result["recomendacoes"][0]["correspondencia"]["tipo"],
+            "exata",
+        )
+        persisted = self.client.get(
+            f"/api/triagem/conversas/{triage_id}"
+        ).get_json()
+        self.assertEqual(
+            persisted["matchmaking"]["ultimaBusca"]["profissionaisIds"],
+            [2],
+        )
+
+        rejected = self.client.post(
+            "/api/matchmaking",
+            json={
+                "triagemId": triage_id,
+                "especialidade": "Cardiologia",
+            },
+        )
+        self.assertEqual(rejected.status_code, 400)
+
+    def test_matchmaking_requires_a_completed_triage(self):
+        created = self.client.post(
+            "/api/triagem/conversas",
+            json={"pacienteId": 3},
+        )
+
+        response = self.client.post(
+            "/api/matchmaking",
+            json={"triagemId": created.get_json()["id"]},
+        )
+
+        self.assertEqual(response.status_code, 409)
+
+    def test_patient_can_match_with_own_completed_triage(self):
+        patient_client = self.app.test_client()
+        login = patient_client.post(
+            "/api/login",
+            json={"email": "sabrina@AgendaMed.com", "senha": "123456"},
+        )
+        headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+        created = patient_client.post(
+            "/api/triagem/conversas",
+            json={},
+            headers=headers,
+        )
+        conversation_id = created.get_json()["id"]
+
+        for message in (
+            "consulta de rotina",
+            "não",
+            "não sei",
+            "não sei",
+            "não sei",
+            "sim",
+            "sem preferência",
+            "sem preferência",
+            "sem preferência",
+        ):
+            response = patient_client.post(
+                f"/api/triagem/conversas/{conversation_id}/mensagens",
+                json={"mensagem": message},
+                headers=headers,
+            )
+            self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["estado"], "pending_matchmaking")
+
+        result = patient_client.post(
+            "/api/matchmaking",
+            json={"triagemId": conversation_id},
+            headers=headers,
+        )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in result.get_json()["recomendacoes"]],
+            [2],
+        )
+
+    def test_matchmaking_rejects_another_patients_triage(self):
+        triage = self.create_pending_triage()
+        other_patient = self.client.post(
+            "/api/cadastro",
+            json={
+                "nome": "Outro paciente",
+                "email": f"outro-{uuid4().hex}@example.com",
+                "senha": "senha-segura",
+                "tipo": "paciente",
+            },
+        ).get_json()["usuario"]
+
+        response = self.client.post(
+            "/api/matchmaking",
+            json={
+                "pacienteId": other_patient["id"],
+                "triagemId": triage["id"],
+            },
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_appointment_can_be_linked_to_matching_triage(self):
+        triage = self.create_pending_triage()
+        future_date = (date.today() + timedelta(days=30)).isoformat()
+
+        response = self.client.post(
+            "/api/agendamentos",
+            json={
+                "pacienteId": 3,
+                "medicoId": 2,
+                "data": future_date,
+                "hora": "09:00",
+                "triagemId": triage["id"],
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.get_json()["triagemId"], triage["id"])
+        self.assertEqual(response.get_json()["triagem_id"], triage["id"])
+
+        other_patient = self.client.post(
+            "/api/cadastro",
+            json={
+                "nome": "Paciente sem vínculo",
+                "email": f"sem-vinculo-{uuid4().hex}@example.com",
+                "senha": "senha-segura",
+                "tipo": "paciente",
+            },
+        ).get_json()["usuario"]
+        mismatched = self.client.post(
+            "/api/agendamentos",
+            json={
+                "pacienteId": other_patient["id"],
+                "medicoId": 2,
+                "data": future_date,
+                "hora": "10:00",
+                "triagemId": triage["id"],
+            },
+        )
+        self.assertEqual(mismatched.status_code, 400)
+
 
     def test_matchmaking_excludes_inactive_doctors(self):
         doctor = self.repository.get_by_id("medicos", 4)
@@ -1134,6 +1427,109 @@ class BackendTests(unittest.TestCase):
             response.get_json()["resumo"].lower(),
         )
 
+    def test_triage_understands_informal_portuguese_and_common_typos(self):
+        examples = (
+            ("to com dor de cabesa", "neurologico"),
+            ("to com dor de cabesaaaa", "neurologico"),
+            ("minha cabeca ta latejando", "neurologico"),
+            ("minha barriga ta doeno muito", "digestivo"),
+            ("meu joelho ta dueno", "musculoesqueletico"),
+            ("to sentindo dor nas costa", "musculoesqueletico"),
+            ("minha vista ta embassada", "ocular"),
+            ("nao consigo enxergar direito", "ocular"),
+            ("meu ouvido ta doendo", "otologico"),
+            ("to com dificudade pra respirar", "respiratorio"),
+            ("meu coracao ta batendo rapido", "cardiovascular"),
+            ("to enjoado", "digestivo"),
+            ("to com anciedade", "saude_mental"),
+            ("minha barriga ta queimando", "digestivo"),
+            ("to com falta de ar", "respiratorio"),
+            ("to com dor no peito", "dor"),
+            ("to sentindo varias dores", "dor"),
+            ("minha garganta ta arranhando", "otologico"),
+            ("to tossindo muito", "respiratorio"),
+            ("sinto queimacao no peito", "dor"),
+            ("to muito cansado sem motivo", "fadiga"),
+        )
+        for message, expected_category in examples:
+            with self.subTest(message=message):
+                self.assertIn(expected_category, classify_categories(message))
+
+        self.assertNotIn(
+            "neurologico",
+            classify_categories("não tenho dor de cabeça"),
+        )
+        self.assertTrue(
+            detect_urgent_signals("De repente, começou uma dor no peito")
+        )
+        self.assertFalse(detect_urgent_signals("Não estou com dor no peito"))
+        self.assertEqual(
+            infer_fields("Estou com dor de cabeça há 3 dias")["duracao"],
+            "ha 3 dias",
+        )
+        self.assertEqual(
+            infer_fields("A dor aparece e desaparece")["frequencia"],
+            "intermitente",
+        )
+        self.assertEqual(
+            infer_fields("Começa e depois passa")["frequencia"],
+            "intermitente",
+        )
+        self.assertEqual(
+            infer_fields("Sinto um desconforto quando ando")["circunstancias"],
+            "quando ando",
+        )
+        self.assertEqual(
+            infer_fields("Sinto dor de cabeça sem outras informações"),
+            {"localizacao": ["cabeca"]},
+        )
+
+        created = self.client.post(
+            "/api/triagem/conversas",
+            json={"pacienteId": 3},
+        )
+        conversation_id = created.get_json()["id"]
+        original = "to com dor de cabesa"
+        response = self.client.post(
+            f"/api/triagem/conversas/{conversation_id}/mensagens",
+            json={"mensagem": original},
+        )
+        saved = response.get_json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(saved["dados"]["queixa_principal"], original)
+        self.assertIn("neurologico", saved["dados"]["categorias"])
+        self.assertEqual(saved["mensagens"][-2]["conteudo"], original)
+        self.assertEqual(
+            saved["motor_interpretacao"]["provedor"], "regras_locais"
+        )
+        self.assertEqual(
+            saved["interpretacoes"][0]["texto_normalizado"],
+            "to com dor de cabeca",
+        )
+
+    def test_unclear_message_asks_where_the_patient_feels_it(self):
+        created = self.client.post(
+            "/api/triagem/conversas",
+            json={"pacienteId": 3},
+        )
+        conversation_id = created.get_json()["id"]
+        first = self.client.post(
+            f"/api/triagem/conversas/{conversation_id}/mensagens",
+            json={"mensagem": "não sei explicar direito"},
+        ).get_json()
+        self.assertEqual(first["aguardando"], "safety_screen")
+
+        after_safety = self.client.post(
+            f"/api/triagem/conversas/{conversation_id}/mensagens",
+            json={"mensagem": "não"},
+        ).get_json()
+
+        self.assertEqual(after_safety["aguardando"], "localizacao")
+        self.assertIn(
+            "não sei explicar direito",
+            [item["conteudo"] for item in after_safety["mensagens"]],
+        )
+
     def test_frontend_contract_routes(self):
         email = f'maria-{uuid4().hex}@AgendaMed.com'
         cadastro = self.client.post('/api/cadastro', json={
@@ -1157,7 +1553,7 @@ class BackendTests(unittest.TestCase):
             'pacienteId': 3,
             'medicoId': 2,
             'data': '2099-09-25',
-            'hora': '16:30',
+            'hora': '16:00',
             'status': 'agendado',
             'pacienteNome': 'Sabrina',
             'medicoNome': 'Dr. Altemar',
@@ -1595,6 +1991,339 @@ class DatabaseModuleTests(unittest.TestCase):
                 database.__getitem__.return_value,
             )
         self.assertEqual(database.__getitem__.call_count, 10)
+
+
+class CallMedAIProviderTests(unittest.TestCase):
+    @staticmethod
+    def valid_interpretation(**overrides):
+        payload = {
+            "normalized_text": "dor no joelho",
+            "categories": ["musculoesqueletico"],
+            "body_region": "joelho",
+            "duration": None,
+            "frequency": None,
+            "intensity": None,
+            "evolution": None,
+            "associated_symptoms": [],
+            "circumstances": None,
+            "next_field": "duracao",
+            "uncertain": False,
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_provider_requires_a_key_and_external_data_approval(self):
+        with self.assertRaisesRegex(RuntimeError, "OPENAI_API_KEY"):
+            OpenAIProvider(None, external_data_approved=True)
+        with self.assertRaisesRegex(RuntimeError, "AI_EXTERNAL_DATA_APPROVED"):
+            OpenAIProvider("test-key", external_data_approved=False)
+
+    def test_provider_sends_only_redacted_context_and_validates_schema_output(self):
+        request_data = {}
+        result = self.valid_interpretation(duration="desde ontem")
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps({"output_text": json.dumps(result)}).encode()
+
+        def opener(request, timeout):
+            request_data["payload"] = json.loads(request.data.decode())
+            request_data["authorization"] = request.get_header("Authorization")
+            request_data["timeout"] = timeout
+            return FakeResponse()
+
+        provider = OpenAIProvider(
+            "unit-test-secret",
+            external_data_approved=True,
+            opener=opener,
+        )
+        interpretation = provider.interpret(
+            "dor no joelho contato teste@example.com CPF 123.456.789-09",
+            {
+                "queixa_principal": "dor no joelho",
+                "pacienteId": 3,
+                "email": "teste@example.com",
+            },
+        )
+
+        serialized_request = json.dumps(request_data["payload"], ensure_ascii=False)
+        self.assertEqual(interpretation["duration"], "desde ontem")
+        self.assertEqual(request_data["authorization"], "Bearer unit-test-secret")
+        self.assertEqual(request_data["timeout"], 12)
+        self.assertFalse(request_data["payload"]["store"])
+        self.assertTrue(request_data["payload"]["text"]["format"]["strict"])
+        self.assertNotIn("pacienteId", serialized_request)
+        self.assertNotIn("teste@example.com", serialized_request)
+        self.assertNotIn("123.456.789-09", serialized_request)
+        self.assertIn("[email removido]", serialized_request)
+
+    def test_schema_validator_rejects_unknown_categories_and_missing_fields(self):
+        invalid_category = self.valid_interpretation(categories=["cardiologista"])
+        with self.assertRaises(AIProviderError):
+            validate_interpretation(invalid_category)
+
+        incomplete = self.valid_interpretation()
+        incomplete.pop("uncertain")
+        with self.assertRaises(AIProviderError):
+            validate_interpretation(incomplete)
+
+    def test_provider_retries_transient_server_errors_and_surfaces_rate_limit(self):
+        result = self.valid_interpretation()
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps({"output_text": json.dumps(result)}).encode()
+
+        transient_calls = 0
+
+        def recover_after_server_error(_request, timeout):
+            nonlocal transient_calls
+            transient_calls += 1
+            if transient_calls == 1:
+                raise HTTPError("https://example.test", 503, "unavailable", {}, None)
+            return FakeResponse()
+
+        provider = OpenAIProvider(
+            "unit-test-secret",
+            external_data_approved=True,
+            opener=recover_after_server_error,
+        )
+        provider.interpret("meu joelho dói")
+        self.assertEqual(transient_calls, 2)
+
+        rate_limit_calls = 0
+
+        def rate_limited(_request, timeout):
+            nonlocal rate_limit_calls
+            rate_limit_calls += 1
+            raise HTTPError("https://example.test", 429, "rate limit", {}, None)
+
+        provider = OpenAIProvider(
+            "unit-test-secret",
+            external_data_approved=True,
+            opener=rate_limited,
+        )
+        with self.assertRaisesRegex(AIProviderError, "limite de requisições"):
+            provider.interpret("meu joelho dói")
+        self.assertEqual(rate_limit_calls, 2)
+
+    def test_config_keeps_rules_mode_as_explicit_development_default(self):
+        self.assertIsNone(create_ai_provider({"AI_PROVIDER": "rules"}))
+        with self.assertRaisesRegex(RuntimeError, "OPENAI_API_KEY"):
+            create_ai_provider(
+                {
+                    "AI_PROVIDER": "openai",
+                    "AI_EXTERNAL_DATA_APPROVED": True,
+                    "AI_REQUEST_TIMEOUT_SECONDS": 12,
+                }
+            )
+
+    def test_semantic_interpretation_adds_provenanced_fields_and_keeps_original(self):
+        class SyntheticProvider:
+            name = "synthetic-test"
+            model = "fixture"
+
+            def interpret(self, _message, _context=None):
+                return CallMedAIProviderTests.valid_interpretation(
+                    normalized_text="desconforto abdominal",
+                    categories=["digestivo"],
+                    body_region="abdômen",
+                    duration="desde ontem",
+                    circumstances="ao caminhar",
+                    next_field="frequencia",
+                )
+
+        repository = InMemoryRepository()
+        service = TriageService(repository, ai_provider=SyntheticProvider())
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+        original = "sinto uma coisa estranha"
+
+        updated = service.send_message(conversation["id"], original, actor)
+
+        self.assertEqual(updated["dados"]["queixa_principal"], original)
+        self.assertIn("digestivo", updated["dados"]["categorias"])
+        self.assertEqual(updated["dados"]["localizacao"], "abdômen")
+        self.assertEqual(updated["dados"]["duracao"], "desde ontem")
+        self.assertEqual(updated["dados"]["circunstancias"], "ao caminhar")
+        self.assertEqual(updated["interpretacoes"][0]["provedor"], "synthetic-test")
+        self.assertFalse(
+            updated["interpretacoes"][0]["confirmada_pelo_paciente"]
+        )
+        self.assertEqual(
+            updated["mensagens"][-2]["conteudo"],
+            original,
+        )
+
+    def test_external_provider_waits_for_consent_and_can_be_revoked(self):
+        class SyntheticExternalProvider:
+            name = "synthetic-external"
+            model = "fixture"
+            requires_external_consent = True
+
+            def __init__(self):
+                self.calls = []
+
+            def interpret(self, message, _context=None):
+                self.calls.append(message)
+                return CallMedAIProviderTests.valid_interpretation()
+
+        repository = InMemoryRepository()
+        provider = SyntheticExternalProvider()
+        service = TriageService(repository, ai_provider=provider)
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+
+        self.assertEqual(conversation["estado"], "consent_review")
+        self.assertEqual(conversation["aguardando"], "consentimento_ia")
+        self.assertEqual(
+            conversation["motor_interpretacao"]["provedor"],
+            "aguardando_consentimento",
+        )
+        self.assertEqual(provider.calls, [])
+        self.assertIn("enviará", conversation["mensagens"][-1]["conteudo"])
+
+        clarification = service.send_message(
+            conversation["id"], "estou com dor no joelho", actor
+        )
+        self.assertEqual(clarification["aguardando"], "consentimento_ia")
+        self.assertIsNone(clarification["dados"]["queixa_principal"])
+        self.assertNotIn(
+            "estou com dor no joelho",
+            [message["conteudo"] for message in clarification["mensagens"]],
+        )
+        self.assertEqual(provider.calls, [])
+
+        accepted = service.send_message(conversation["id"], "sim.", actor)
+        self.assertEqual(
+            accepted["consentimento_provedor_externo"]["status"], "aceito"
+        )
+        self.assertEqual(
+            accepted["motor_interpretacao"]["provedor"], "synthetic-external"
+        )
+        self.assertEqual(accepted["aguardando"], "queixa_principal")
+        self.assertEqual(provider.calls, [])
+
+        updated = service.send_message(
+            conversation["id"], "dor no joelho", actor
+        )
+        self.assertEqual(provider.calls, ["dor no joelho"])
+        self.assertEqual(updated["estado"], "safety_review")
+
+        after_safety = service.send_message(conversation["id"], "não", actor)
+        self.assertEqual(after_safety["aguardando"], "duracao")
+        revoked = service.send_message(
+            conversation["id"],
+            "quero revogar o consentimento e interromper o envio externo",
+            actor,
+        )
+        self.assertEqual(
+            revoked["consentimento_provedor_externo"]["status"], "revogado"
+        )
+        self.assertEqual(
+            revoked["motor_interpretacao"],
+            {"provedor": "regras_locais", "modelo": None},
+        )
+        self.assertEqual(revoked["aguardando"], "duracao")
+
+        continued = service.send_message(conversation["id"], "há dois dias", actor)
+        self.assertEqual(provider.calls, ["dor no joelho"])
+        self.assertEqual(continued["interpretacoes"][-1]["provedor"], "regras_locais")
+
+    def test_external_provider_is_never_called_after_consent_is_declined(self):
+        class SyntheticExternalProvider:
+            name = "synthetic-external"
+            model = "fixture"
+            requires_external_consent = True
+
+            def __init__(self):
+                self.calls = []
+
+            def interpret(self, message, _context=None):
+                self.calls.append(message)
+                return CallMedAIProviderTests.valid_interpretation()
+
+        repository = InMemoryRepository()
+        provider = SyntheticExternalProvider()
+        service = TriageService(repository, ai_provider=provider)
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+
+        declined = service.send_message(conversation["id"], "não.", actor)
+        self.assertEqual(
+            declined["consentimento_provedor_externo"]["status"], "recusado"
+        )
+        self.assertEqual(
+            declined["motor_interpretacao"],
+            {"provedor": "regras_locais", "modelo": None},
+        )
+
+        updated = service.send_message(
+            conversation["id"], "dor no joelho há dois dias", actor
+        )
+        self.assertEqual(provider.calls, [])
+        self.assertEqual(updated["interpretacoes"][-1]["provedor"], "regras_locais")
+        self.assertEqual(updated["estado"], "safety_review")
+
+    def test_provider_failure_preserves_saved_conversation_and_returns_service_error(self):
+        class UnavailableProvider:
+            name = "synthetic-test"
+
+            def interpret(self, _message, _context=None):
+                raise AIProviderError("Serviço indisponível para teste.")
+
+        repository = InMemoryRepository()
+        service = TriageService(repository, ai_provider=UnavailableProvider())
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+        messages_before = len(conversation["mensagens"])
+
+        with self.assertRaisesRegex(ServiceError, "indisponível") as raised:
+            service.send_message(
+                conversation["id"], "dor no joelho", actor
+            )
+
+        self.assertEqual(raised.exception.status_code, 503)
+        saved = repository.get_by_id("triagens", conversation["id"])
+        self.assertEqual(len(saved["mensagens"]), messages_before)
+        self.assertIsNone(saved["dados"]["queixa_principal"])
+
+    def test_model_selected_missing_field_is_used_after_safety_screen(self):
+        class SyntheticProvider:
+            name = "synthetic-test"
+            model = "fixture"
+
+            def interpret(self, _message, _context=None):
+                return CallMedAIProviderTests.valid_interpretation(
+                    next_field="frequencia"
+                )
+
+        repository = InMemoryRepository()
+        service = TriageService(repository, ai_provider=SyntheticProvider())
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+        first = service.send_message(
+            conversation["id"], "meu joelho dói", actor
+        )
+        self.assertEqual(first["aguardando"], "safety_screen")
+
+        after_safety = service.send_message(
+            conversation["id"], "não", actor
+        )
+
+        self.assertEqual(after_safety["aguardando"], "frequencia")
 
 
 if __name__ == '__main__':

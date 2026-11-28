@@ -2,10 +2,11 @@ import re
 import unicodedata
 
 
-RULES_VERSION = "draft-1"
+RULES_VERSION = "draft-2"
+SOURCES_REVIEWED_ON = "2026-11-27"
 
 SOURCES = {
-    "samu_192": "https://www.gov.br/saude/pt-br/composicao/saes/samu-192",
+    "samu_192": "https://www.gov.br/saude/pt-br/composicao/saes/samu-192/samu-192",
     "stroke": "https://www.cdc.gov/stroke/signs-symptoms/index.html",
     "chest_pain": "https://www.nhs.uk/symptoms/chest-pain/",
     "anaphylaxis": "https://www.nhs.uk/conditions/anaphylaxis/",
@@ -15,15 +16,20 @@ SOURCES = {
 CATEGORY_KEYWORDS = {
     "respiratorio": (
         "falta de ar", "tosse", "chiado", "respirar", "respiracao",
-        "congestao", "catarro", "febre",
+        "congestao", "catarro", "febre", "tossindo", "sem ar",
+        "dificuldade para respirar", "dificuldade pra respirar",
     ),
     "digestivo": (
-        "dor abdominal", "dor na barriga", "nausea", "vomito", "diarreia",
-        "prisao de ventre", "azia", "estomago",
+        "dor abdominal", "dor na barriga", "barriga doendo", "barriga doi",
+        "estomago doendo", "nausea", "enjoado", "enjoada",
+        "vontade de vomitar", "vomito", "diarreia", "prisao de ventre",
+        "azia", "estomago",
     ),
     "neurologico": (
         "dor de cabeca", "enxaqueca", "tontura", "formigamento",
-        "fraqueza", "visao", "fala",
+        "fraqueza", "visao", "fala", "cabeca doi", "cabeca doendo",
+        "cabeca latejando", "latejando na cabeca", "pressao na cabeca",
+        "latejando na testa", "testa doendo",
     ),
     "pele": ("pele", "mancha", "coceira", "ferida", "erupcao", "acne"),
     "urinario": (
@@ -32,19 +38,36 @@ CATEGORY_KEYWORDS = {
     ),
     "saude_mental": (
         "ansiedade", "depressao", "angustia", "tristeza", "panico",
-        "insonia", "sofrimento emocional",
+        "insonia", "sofrimento emocional", "ansioso", "ansiosa",
     ),
     "saude_da_mulher": (
         "menstruacao", "menstrual", "gravidez", "gestacao", "vaginal",
     ),
     "infantil": ("crianca", "crianca", "bebe", "infantil"),
-    "ocular": ("olho", "visao", "vista", "ocular"),
-    "otologico": ("ouvido", "audicao", "zumbido", "dor de ouvido"),
+    "ocular": (
+        "olho", "visao", "vista", "ocular", "vista embacada",
+        "visao embacada", "enxergar direito",
+        "nao consigo enxergar direito", "nao consigo ver direito",
+        "coisas borradas", "tudo borrado",
+    ),
+    "otologico": (
+        "ouvido", "audicao", "zumbido", "dor de ouvido", "ouvido doendo",
+        "ouvido tampado", "garganta arranhando", "garganta irritada",
+        "dor de garganta",
+    ),
     "musculoesqueletico": (
         "joelho", "ombro", "costas", "coluna", "articulacao", "musculo",
-        "osso", "torcao", "entorse",
+        "osso", "torcao", "entorse", "dor nas costas", "costas doendo",
+        "joelho doendo",
     ),
-    "dor": ("dor", "doendo", "dolorido", "dolorida"),
+    "cardiovascular": (
+        "palpitacao", "palpitacoes", "coracao batendo rapido",
+        "coracao acelerado", "batimentos acelerados", "taquicardia",
+    ),
+    "fadiga": ("cansaco", "cansado", "cansada", "fadiga", "sem energia"),
+    "dor": (
+        "dor", "dores", "doendo", "dolorido", "dolorida", "queimacao", "queimando",
+    ),
 }
 
 FOLLOW_UP_FIELDS = {
@@ -59,14 +82,23 @@ FOLLOW_UP_FIELDS = {
     "ocular": ("duracao", "evolucao", "associados"),
     "otologico": ("duracao", "evolucao", "associados"),
     "musculoesqueletico": (
-        "localizacao", "duracao", "intensidade", "impacto",
+        "localizacao", "duracao", "circunstancias", "intensidade",
     ),
+    "cardiovascular": ("duracao", "associados"),
+    "fadiga": ("duracao", "evolucao", "impacto"),
     "dor": ("localizacao", "duracao", "intensidade", "evolucao"),
     "geral": ("duracao", "evolucao", "impacto"),
 }
 
 QUESTIONS = {
     "localizacao": "Em que parte do corpo você sente isso?",
+    "frequencia": (
+        "Isso acontece o tempo todo ou aparece e desaparece? Com que frequência?"
+    ),
+    "circunstancias": (
+        "Em que situação isso aparece ou piora? Por exemplo, ao caminhar ou "
+        "durante alguma atividade."
+    ),
     "duracao": "Há quanto tempo isso começou? Pode dizer um período aproximado.",
     "intensidade": (
         "Como você percebe a intensidade: leve, moderada ou intensa? "
@@ -87,6 +119,8 @@ SPECIALTY_RULES = {
     "otologico": ("otorrinolaringologia", "otorrino"),
     "pele": ("dermatologia",),
     "musculoesqueletico": ("ortopedia",),
+    "cardiovascular": ("cardiologia", "clinica medica", "clinica geral"),
+    "fadiga": ("clinica medica", "clinica geral"),
     "ocular": ("oftalmologia",),
     "digestivo": ("gastroenterologia",),
     "urinario": ("urologia", "clinica medica", "clinica geral"),
@@ -99,6 +133,44 @@ SPECIALTY_RULES = {
     "geral": ("clinica medica", "clinica geral"),
 }
 
+TYPO_TOLERANT_TERMS = {
+    "ansiedade", "barriga", "batendo", "cabeca", "cansaco", "cansado",
+    "cansada", "coracao", "costas", "dificuldade", "doendo", "enjoado",
+    "enjoada", "embacada", "garganta", "joelho", "latejando", "ouvido",
+    "palpitacao", "palpitacoes", "rapido", "respirar", "tossindo", "vista",
+    "visao", "vomitar", "queimacao", "arranhando", "estomago", "testa",
+}
+
+COMMON_TYPO_CORRECTIONS = {
+    "dueno": "doendo",
+    "doeno": "doendo",
+    "embassada": "embacada",
+    "embassado": "embacado",
+}
+
+CONTEXTUAL_CATEGORY_RULES = {
+    "digestivo": (
+        ("barriga", "abdomen", "estomago"),
+        ("doendo", "doi", "queimando", "queimacao"),
+    ),
+    "neurologico": (
+        ("cabeca", "testa"),
+        ("doendo", "doi", "latejando", "pulsando", "explodir", "pressao"),
+    ),
+    "musculoesqueletico": (
+        ("joelho", "ombro", "costas", "coluna", "articulacao", "musculo"),
+        ("doendo", "doi", "dolorido", "dolorida"),
+    ),
+    "otologico": (
+        ("ouvido", "garganta"),
+        ("doendo", "doi", "arranhando", "irritada", "tampado"),
+    ),
+    "cardiovascular": (
+        ("coracao",),
+        ("batendo", "acelerado", "rapido", "palpitando", "palpitacao"),
+    ),
+}
+
 URGENT_RULES = (
     {
         "id": "chest_pain_with_concerning_symptoms",
@@ -106,10 +178,24 @@ URGENT_RULES = (
         "source": SOURCES["chest_pain"],
         "signals": (
             "dor no peito", "pressao no peito", "aperto no peito",
+            "queimacao no peito", "queimando no peito",
         ),
         "associated": (
             "falta de ar", "suor frio", "suando", "suor excessivo",
             "tontura", "desmaio", "nausea", "dor no braco", "dor na mandibula",
+        ),
+    },
+    {
+        "id": "sudden_chest_pain",
+        "label": "Dor ou desconforto no peito de aparecimento súbito",
+        "source": SOURCES["samu_192"],
+        "signals": (
+            "dor no peito", "pressao no peito", "aperto no peito",
+            "queimacao no peito", "queimando no peito",
+        ),
+        "onset": (
+            "de repente", "subitamente", "dor subita", "comecou agora",
+            "apareceu agora", "surgiu agora",
         ),
     },
     {
@@ -205,14 +291,67 @@ def normalize_text(value):
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", normalized)).strip()
 
 
+def _edit_distance(left, right):
+    previous = list(range(len(right) + 1))
+    for left_index, left_char in enumerate(left, start=1):
+        current = [left_index]
+        for right_index, right_char in enumerate(right, start=1):
+            current.append(
+                min(
+                    current[-1] + 1,
+                    previous[right_index] + 1,
+                    previous[right_index - 1] + (left_char != right_char),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def normalize_symptom_text(value):
+    """Normalize likely typos for matching without changing stored messages."""
+    normalized = normalize_text(value)
+    result = []
+    for token in normalized.split():
+        token = re.sub(r"(.)\1{2,}", r"\1", token)
+        correction = COMMON_TYPO_CORRECTIONS.get(token)
+        if correction is None and len(token) >= 5:
+            candidates = [
+                term
+                for term in TYPO_TOLERANT_TERMS
+                if abs(len(term) - len(token)) <= 1
+                and _edit_distance(token, term) <= 1
+            ]
+            if len(candidates) == 1:
+                correction = candidates[0]
+        result.append(correction or token)
+    return " ".join(result)
+
+
 def _phrase_occurs(text, phrase):
-    normalized = normalize_text(text)
-    target = normalize_text(phrase)
+    normalized = normalize_symptom_text(text)
+    target = normalize_symptom_text(phrase)
     for match in re.finditer(rf"(?<!\w){re.escape(target)}(?!\w)", normalized):
         prefix = normalized[max(0, match.start() - 70):match.start()]
         if re.search(r"\b(?:nao|sem|nunca|nega|negou)\b(?:\W+\w+){0,4}\W*$", prefix):
             continue
         return True
+    return False
+
+
+def _has_contextual_symptom(text, anchors, manifestations):
+    tokens = normalize_symptom_text(text).split()
+    negation_words = {"nao", "sem", "nunca", "nega", "negou"}
+    for anchor_index, anchor in enumerate(tokens):
+        if anchor not in anchors:
+            continue
+        prefix = tokens[max(0, anchor_index - 4):anchor_index]
+        if any(word in negation_words for word in prefix):
+            continue
+        for index in range(anchor_index + 1, min(len(tokens), anchor_index + 6)):
+            if tokens[index] in negation_words:
+                break
+            if tokens[index] in manifestations:
+                return True
     return False
 
 
@@ -243,22 +382,24 @@ def detect_urgent_signals(text):
 
 
 def classify_categories(text):
-    normalized = normalize_text(text)
+    normalized = normalize_symptom_text(text)
     categories = []
     for category, keywords in CATEGORY_KEYWORDS.items():
         if any(
-            re.search(
-                rf"(?<!\w){re.escape(normalize_text(keyword))}(?!\w)",
-                normalized,
-            )
+            _phrase_occurs(normalized, keyword)
             for keyword in keywords
+        ):
+            categories.append(category)
+    for category, (anchors, manifestations) in CONTEXTUAL_CATEGORY_RULES.items():
+        if category not in categories and _has_contextual_symptom(
+            normalized, anchors, manifestations
         ):
             categories.append(category)
     return categories or ["geral"]
 
 
 def infer_fields(text):
-    normalized = normalize_text(text)
+    normalized = normalize_symptom_text(text)
     fields = {}
 
     duration_patterns = (
@@ -269,6 +410,19 @@ def infer_fields(text):
         match = re.search(pattern, normalized)
         if match:
             fields["duracao"] = match.group(0)
+            break
+
+    for value, phrases in {
+        "intermitente": (
+            "de vez em quando", "as vezes", "vai e volta", "vem e volta",
+            "aparece e desaparece", "comeca e depois passa",
+        ),
+        "diaria": ("todo dia", "todos os dias", "diariamente"),
+        "semanal": ("toda semana", "todas as semanas", "semanalmente"),
+        "constante": ("o tempo todo", "sem parar", "constantemente"),
+    }.items():
+        if any(_phrase_occurs(normalized, phrase) for phrase in phrases):
+            fields["frequencia"] = value
             break
 
     intensity = re.search(
@@ -299,8 +453,9 @@ def infer_fields(text):
 
     location_terms = (
         "cabeca", "peito", "barriga", "abdomen", "ouvido", "garganta",
-        "nariz", "olho", "costas", "coluna", "joelho", "ombro", "braco",
-        "perna", "mao", "pe", "pele", "articulacao",
+        "nariz", "olho", "visao", "vista", "testa", "costas", "coluna",
+        "joelho", "ombro", "braco", "perna", "mao", "pe", "pele",
+        "articulacao", "coracao", "estomago",
     )
     locations = [
         term for term in location_terms
@@ -308,6 +463,19 @@ def infer_fields(text):
     ]
     if locations:
         fields["localizacao"] = locations
+
+    for phrase in (
+        "ao caminhar",
+        "quando caminho",
+        "quando ando",
+        "ao andar",
+        "quando me movimento",
+        "ao me movimentar",
+        "durante atividade",
+    ):
+        if _phrase_occurs(normalized, phrase):
+            fields["circunstancias"] = phrase
+            break
 
     body_locations = {
         "abdomen", "braco", "barriga", "cabeca", "coluna", "garganta",
@@ -318,7 +486,7 @@ def infer_fields(text):
     for keywords in CATEGORY_KEYWORDS.values():
         for keyword in keywords:
             match = re.search(
-                rf"(?<!\w){re.escape(normalize_text(keyword))}(?!\w)",
+                rf"(?<!\w){re.escape(normalize_symptom_text(keyword))}(?!\w)",
                 normalized,
             )
             if match:
@@ -353,6 +521,8 @@ def infer_fields(text):
 def suggest_registered_specialties(categories, catalog, doctors):
     registered = []
     for record in catalog:
+        if normalize_text(record.get("status", "ativo")) != "ativo":
+            continue
         name = (
             record.get("nome")
             or record.get("name")
@@ -361,6 +531,8 @@ def suggest_registered_specialties(categories, catalog, doctors):
         if isinstance(name, str) and name.strip():
             registered.append(name.strip())
     for doctor in doctors:
+        if normalize_text(doctor.get("status", "ativo")) != "ativo":
+            continue
         name = doctor.get("especialidade")
         if isinstance(name, str) and name.strip():
             registered.append(name.strip())
@@ -383,4 +555,5 @@ def suggest_registered_specialties(categories, catalog, doctors):
         "cadastradas_no_sistema": unique_registered,
         "regra": RULES_VERSION,
         "estado_validacao_clinica": "requer_revisao_profissional",
+        "fontes_oficiais_consultadas_em": SOURCES_REVIEWED_ON,
     }

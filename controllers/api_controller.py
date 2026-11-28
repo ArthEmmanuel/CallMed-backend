@@ -387,10 +387,14 @@ class ApiController:
     def matchmaking_result(self, triage=False):
         payload = self._payload()
         patient_id = payload.get("paciente_id", payload.get("pacienteId"))
-        need = str(payload.get("necessidade", "")).strip()
-        if not patient_id:
+        need_value = payload.get("necessidade", "")
+        need = need_value.strip() if isinstance(need_value, str) else ""
+        triage_id = payload.get("triagemId", payload.get("triageId"))
+        if triage_id is not None and not isinstance(triage_id, str):
+            raise ServiceError("triagemId inválido", 400)
+        if not patient_id and not triage_id:
             return jsonify({"erro": "paciente_id é obrigatório"}), 400
-        if not need:
+        if not need and not triage_id:
             return jsonify({"erro": "necessidade é obrigatória"}), 400
 
         symptoms = (
@@ -405,6 +409,8 @@ class ApiController:
             None if triage else payload.get("data"),
             None if triage else payload.get("hora"),
             actor=g.authenticated_user,
+            triage_id=triage_id,
+            specialty=payload.get("especialidade"),
         )
         return jsonify(result), 200
 
