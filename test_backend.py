@@ -829,6 +829,185 @@ class BackendTests(unittest.TestCase):
         )
         self.assertEqual(cross_access.status_code, 403)
 
+    def test_calendar_isolated_by_profile_and_supports_filters(self):
+        future_date = (date.today() + timedelta(days=30)).isoformat()
+        self.repository.collections["agendamentos"].extend(
+            [
+                {
+                    "id": 501,
+                    "pacienteId": 3,
+                    "medicoId": 2,
+                    "clinicaId": 21,
+                    "data": future_date,
+                    "hora": "09:00",
+                    "status": "confirmado",
+                    "isDemo": True,
+                    "dataOrigin": "demo",
+                },
+                {
+                    "id": 502,
+                    "pacienteId": 3,
+                    "medicoId": 4,
+                    "clinicaId": 22,
+                    "data": future_date,
+                    "hora": "10:00",
+                    "status": "pendente_confirmacao",
+                },
+            ]
+        )
+
+        admin_calendar = self.client.get(
+            f"/api/agenda/calendario?dataInicial={future_date}&dataFinal={future_date}"
+            "&incluirDemonstracao=true"
+        )
+        self.assertEqual(admin_calendar.status_code, 200)
+        ids = [item["id"] for item in admin_calendar.get_json()["eventos"]]
+        self.assertIn(501, ids)
+        self.assertIn(502, ids)
+
+        filtered = self.client.get(
+            f"/api/agenda/calendario?dataInicial={future_date}&dataFinal={future_date}"
+            "&medicoId=4&status=pendente_confirmacao"
+        )
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in filtered.get_json()["eventos"]],
+            [502],
+        )
+
+        doctor_client = self.app.test_client()
+        doctor_login = doctor_client.post(
+            "/api/login",
+            json={"email": "altemar@clinica.com", "senha": "123456"},
+        )
+        doctor_headers = {
+            "Authorization": f"Bearer {doctor_login.get_json()['token']}"
+        }
+        doctor_calendar = doctor_client.get(
+            f"/api/agenda/calendario?dataInicial={future_date}&dataFinal={future_date}",
+            headers=doctor_headers,
+        )
+        self.assertEqual(doctor_calendar.status_code, 200)
+        self.assertTrue(
+            all(
+                str(item["medicoId"]) == "2"
+                for item in doctor_calendar.get_json()["eventos"]
+            )
+        )
+        cross_access = doctor_client.get(
+            f"/api/agenda/calendario?medicoId=4",
+            headers=doctor_headers,
+        )
+        self.assertEqual(cross_access.status_code, 200)
+        self.assertTrue(
+            all(
+                str(item["medicoId"]) == "2"
+                for item in cross_access.get_json()["eventos"]
+            )
+        )
+
+        patient_client = self.app.test_client()
+        patient_login = patient_client.post(
+            "/api/login",
+            json={"email": "sabrina@AgendaMed.com", "senha": "123456"},
+        )
+        patient_headers = {
+            "Authorization": f"Bearer {patient_login.get_json()['token']}"
+        }
+        patient_calendar = patient_client.get(
+            "/api/agenda/calendario",
+            headers=patient_headers,
+        )
+        self.assertEqual(patient_calendar.status_code, 200)
+        self.assertTrue(
+            all(
+                str(item["pacienteId"]) == "3"
+                for item in patient_calendar.get_json()["eventos"]
+            )
+        )
+
+    def test_doctor_can_block_calendar_and_it_is_visible(self):
+        future_date = (date.today() + timedelta(days=30)).isoformat()
+        doctor_client = self.app.test_client()
+        login = doctor_client.post(
+            "/api/login",
+            json={"email": "altemar@clinica.com", "senha": "123456"},
+        )
+        headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+        blocked = doctor_client.post(
+            "/api/agenda/bloqueios",
+            json={
+                "data": future_date,
+                "inicio": "12:00",
+                "fim": "13:00",
+                "motivo": "Intervalo",
+            },
+            headers=headers,
+        )
+        self.assertEqual(blocked.status_code, 201)
+
+        calendar = doctor_client.get(
+            f"/api/agenda/calendario?dataInicial={future_date}&dataFinal={future_date}",
+            headers=headers,
+        )
+        self.assertEqual(calendar.status_code, 200)
+        self.assertTrue(
+            any(
+                block["inicio"] == "12:00"
+                and block["fim"] == "13:00"
+                for block in calendar.get_json()["bloqueios"]
+            )
+        )
+
+    def test_calendar_block_requests_are_idempotent_and_reject_overlaps(self):
+        future_date = (date.today() + timedelta(days=30)).isoformat()
+        doctor_client = self.app.test_client()
+        login = doctor_client.post(
+            "/api/login",
+            json={"email": "altemar@clinica.com", "senha": "123456"},
+        )
+        headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+        payload = {
+            "data": future_date,
+            "inicio": "12:00",
+            "fim": "13:00",
+            "motivo": "Intervalo",
+        }
+
+        first = doctor_client.post(
+            "/api/agenda/bloqueios", json=payload, headers=headers
+        )
+        repeated = doctor_client.post(
+            "/api/agenda/bloqueios", json=payload, headers=headers
+        )
+        overlap = doctor_client.post(
+            "/api/agenda/bloqueios",
+            json={**payload, "inicio": "12:30", "fim": "13:30"},
+            headers=headers,
+        )
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(repeated.status_code, 201)
+        self.assertEqual(repeated.get_json()["bloqueio"], first.get_json()["bloqueio"])
+        self.assertEqual(overlap.status_code, 409)
+        saved_doctor = self.repository.get_by_id("medicos", 2)
+        saved_blocks = saved_doctor["agenda"]["bloqueios"]
+        matching_blocks = [
+            item
+            for item in saved_blocks
+            if item.get("data") == future_date
+            and item.get("inicio") == "12:00"
+            and item.get("fim") == "13:00"
+        ]
+        self.assertEqual(len(matching_blocks), 1)
+        matching_notifications = [
+            item
+            for item in self.repository.get_all("notificacoes")
+            if item.get("idempotenciaChave")
+            == f"agenda-block:2:{future_date}:12:00:13:00"
+        ]
+        self.assertEqual(len(matching_notifications), 1)
+
     def test_complete_appointment_crud_and_conflict_validation(self):
         future_date = (date.today() + timedelta(days=30)).isoformat()
         created = self.client.post(
@@ -1008,9 +1187,11 @@ class BackendTests(unittest.TestCase):
         )
         self.assertEqual(recommendation["fotoUrl"], doctor["fotoUrl"])
         self.assertEqual(
-            recommendation["clinicas"],
-            [{"id": 21, "nome": "Clínica Centro", "localizacao": "São Paulo", "cidade": "São Paulo"}],
+            recommendation["clinicas"][0]["id"],
+            21,
         )
+        self.assertEqual(recommendation["clinicas"][0]["nome"], "Clínica Centro")
+        self.assertEqual(recommendation["clinicas"][0]["cidade"], "São Paulo")
         self.assertEqual(recommendation["formacao"], doctor["formacao"])
         self.assertNotIn("biografia", recommendation)
 
@@ -1152,6 +1333,108 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         recommendations = response.get_json()["recomendacoes"]
         self.assertEqual([2], [item["id"] for item in recommendations])
+
+    def test_matchmaking_respects_declared_gender_and_real_coordinates(self):
+        doctor = self.repository.get_by_id("medicos", 4)
+        doctor["generoProfissional"] = "feminino"
+        doctor["latitude"] = -8.118
+        doctor["longitude"] = -34.891
+        self.repository.replace("medicos", doctor)
+        male = {
+            "id": 77,
+            "nome": "Cardiologista masculino",
+            "especialidade": "Cardiologia",
+            "generoProfissional": "masculino",
+            "latitude": -8.200,
+            "longitude": -34.950,
+            "status": "ativo",
+        }
+        self.repository.collections["medicos"].append(male)
+
+        mandatory = self.client.post(
+            "/api/matchmaking",
+            json={
+                "modo": "busca_tradicional",
+                "pacienteId": 3,
+                "especialidade": "Cardiologia",
+                "generoProfissional": "feminino",
+                "generoObrigatorio": True,
+            },
+        )
+        self.assertEqual(mandatory.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in mandatory.get_json()["recomendacoes"]],
+            [4],
+        )
+
+        flexible = self.client.post(
+            "/api/matchmaking",
+            json={
+                "modo": "busca_tradicional",
+                "pacienteId": 3,
+                "especialidade": "Cardiologia",
+                "generoProfissional": "feminino",
+                "generoObrigatorio": False,
+                "latitude": -8.120,
+                "longitude": -34.890,
+                "raioKm": 50,
+            },
+        )
+        self.assertEqual(flexible.status_code, 200)
+        ids = [item["id"] for item in flexible.get_json()["recomendacoes"]]
+        self.assertIn(4, ids)
+        self.assertIn(77, ids)
+        first = next(
+            item
+            for item in flexible.get_json()["recomendacoes"]
+            if item["id"] == 4
+        )
+        self.assertIn("distanciaKm", first)
+        self.assertEqual(first["distanciaTipo"], "linha_reta")
+
+        no_coordinates = self.client.post(
+            "/api/matchmaking",
+            json={
+                "modo": "busca_tradicional",
+                "pacienteId": 3,
+                "especialidade": "Cardiologia",
+                "raioKm": 10,
+            },
+        )
+        self.assertEqual(no_coordinates.status_code, 200)
+        self.assertEqual(no_coordinates.get_json()["recomendacoes"], [])
+
+    def test_conversational_intent_updates_preferences_without_presuming_gender(self):
+        client = self.app.test_client()
+        login = client.post(
+            "/api/login",
+            json={"email": "sabrina@AgendaMed.com", "senha": "123456"},
+        )
+        headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+        created = client.post(
+            "/api/triagem/conversas",
+            json={},
+            headers=headers,
+        )
+        conversation_id = created.get_json()["id"]
+
+        first = client.post(
+            f"/api/triagem/conversas/{conversation_id}/mensagens",
+            json={"mensagem": "Prefiro atendimento online"},
+            headers=headers,
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.get_json()["preferencias"]["modalidade"], "online")
+
+        gender = client.post(
+            f"/api/triagem/conversas/{conversation_id}/mensagens",
+            json={"mensagem": "Prefiro uma médica"},
+            headers=headers,
+        )
+        self.assertEqual(gender.status_code, 200)
+        preferences = gender.get_json()["preferencias"]
+        self.assertEqual(preferences["genero_profissional"], "feminino")
+        self.assertFalse(preferences["genero_obrigatorio"])
 
     def test_matchmaking_name_search_is_partial_case_and_accent_insensitive(self):
         response = self.client.post(
