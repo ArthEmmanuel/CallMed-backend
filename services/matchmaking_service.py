@@ -236,12 +236,30 @@ class MatchmakingService:
             )
             all_suggestions = suggestions["sugeridas_preliminarmente"]
             if specialty:
-                selected_key = _normalize_match_text(specialty)
-                selected = next(
-                    (name for name in all_suggestions
-                     if _normalize_match_text(name) == selected_key),
-                    None,
-                )
+                selected = None
+                specialty_record = specialties_by_id.get(str(specialty).strip())
+                if specialty_record is not None:
+                    selected = self._specialty_name(specialty_record)
+                else:
+                    selected_key = _normalize_match_text(specialty)
+                    selected = next(
+                        (
+                            name
+                            for name in all_suggestions
+                            if _normalize_match_text(name) == selected_key
+                        ),
+                        None,
+                    )
+                if selected is not None:
+                    selected = next(
+                        (
+                            name
+                            for name in all_suggestions
+                            if _normalize_match_text(name)
+                            == _normalize_match_text(selected)
+                        ),
+                        None,
+                    )
                 if selected is None:
                     raise ServiceError(
                         "Selecione uma especialidade sugerida e cadastrada para esta pré-triagem",
@@ -257,6 +275,9 @@ class MatchmakingService:
                     if isinstance(item, str) and item.strip()
                 ],
                 "especialidades_sugeridas": all_suggestions,
+                "especialidades_sugeridas_com_id": suggestions.get(
+                    "sugeridas_com_id", []
+                ),
                 "justificativas": suggestions.get("justificativas", []),
                 "regra_recomendacao": suggestions.get("regra"),
                 "estado_validacao_clinica": suggestions.get(

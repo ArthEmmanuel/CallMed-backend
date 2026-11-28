@@ -565,6 +565,7 @@ def infer_fields(text):
 def suggest_registered_specialties(categories, catalog, doctors):
     del doctors  # Specialties must come from the maintained catalog.
     registered = []
+    registered_records = []
     for record in catalog:
         if normalize_text(record.get("status", "ativo")) != "ativo":
             continue
@@ -575,6 +576,7 @@ def suggest_registered_specialties(categories, catalog, doctors):
         )
         if isinstance(name, str) and name.strip():
             registered.append(name.strip())
+            registered_records.append(record)
 
     unique_registered = []
     registered_keys = set()
@@ -620,6 +622,37 @@ def suggest_registered_specialties(categories, catalog, doctors):
 
     return {
         "sugeridas_preliminarmente": suggestions,
+        "sugeridas_com_id": [
+            {
+                "id": record.get("id"),
+                "nome": next(
+                    (
+                        name
+                        for name in suggestions
+                        if _normalize_specialty_name(name)
+                        == _normalize_specialty_name(
+                            record.get("nome")
+                            or record.get("name")
+                            or record.get("especialidade")
+                            or ""
+                        )
+                    ),
+                    None,
+                ),
+            }
+            for record in registered_records
+            if record.get("id") is not None
+            and any(
+                _normalize_specialty_name(
+                    record.get("nome")
+                    or record.get("name")
+                    or record.get("especialidade")
+                    or ""
+                )
+                == _normalize_specialty_name(name)
+                for name in suggestions
+            )
+        ],
         "justificativas": explanations,
         "cadastradas_no_sistema": unique_registered,
         "regra": RULES_VERSION,

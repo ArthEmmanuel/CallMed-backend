@@ -1377,6 +1377,43 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(selected.status_code, 200)
         self.assertEqual(selected.get_json()["recomendacoes"], [])
 
+    def test_triage_specialty_selection_accepts_catalog_id_and_excludes_mismatches(self):
+        triage = self.create_pending_triage("meu joelho ta dueno")
+        self.repository.collections["medicos"].append(
+            {
+                "id": 77,
+                "nome": "Especialista Ortopedista",
+                "especialidade": "Ortopedia",
+                "status": "ativo",
+            }
+        )
+        initial = self.client.post(
+            "/api/matchmaking",
+            json={"modo": "pre_triagem", "triagemId": triage["id"]},
+        )
+        self.assertEqual(initial.status_code, 200)
+        specialty_options = initial.get_json()["triagem"]["especialidades_sugeridas_com_id"]
+        orthopedic = next(
+            item for item in specialty_options if item["nome"] == "Ortopedia"
+        )
+        selected = self.client.post(
+            "/api/matchmaking",
+            json={
+                "modo": "pre_triagem",
+                "triagemId": triage["id"],
+                "especialidade": orthopedic["id"],
+            },
+        )
+        self.assertEqual(selected.status_code, 200)
+        recommendations = selected.get_json()["recomendacoes"]
+        self.assertTrue(recommendations)
+        self.assertTrue(
+            all(
+                "Ortopedia" in item["especialidades"]
+                for item in recommendations
+            )
+        )
+
     def test_knee_triage_matches_only_selected_orthopedic_professionals(self):
         triage = self.create_pending_triage("meu joelho ta dueno")
         doctor = {

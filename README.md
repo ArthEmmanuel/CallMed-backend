@@ -435,6 +435,9 @@ do próprio paciente em `pending_matchmaking`, checagem de segurança liberada e
 seleção de uma especialidade preliminar sugerida pela triagem. Na primeira
 consulta sem especialidade, o backend retorna apenas as opções e justificativas;
 depois consulta médicos ativos que correspondem à especialidade escolhida.
+Cada opção inclui `id` real do catálogo em `especialidades_sugeridas_com_id`.
+A seleção aceita esse ID ou o nome oficial; o backend valida novamente contra
+a especialidade sugerida antes de consultar profissionais incompatíveis.
 `modo: "busca_tradicional"` aceita profissional, especialidade, clínica ou
 localização e não declara que sintomas foram analisados. Texto de sintomas não
 é filtro de diretório: use a conversa de pré-triagem.
