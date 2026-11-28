@@ -20,7 +20,7 @@ class InMemoryRepository:
             "usuarios": [
                 {
                     "id": 1,
-                    "nome": "Admin",
+                    "nome": "Helena",
                     "email": "admin@AgendaMed.com",
                     "senha": "123456",
                     "tipo": "clinica",
@@ -309,15 +309,16 @@ class BackendTests(unittest.TestCase):
 
         client = app.test_client()
         expected = {
-            "admin": "admin@AgendaMed.com",
-            "doctor": "altemar@clinica.com",
-            "patient": "sabrina@AgendaMed.com",
+            "admin": ("admin@AgendaMed.com", "Helena"),
+            "doctor": ("altemar@clinica.com", "Dr. Altemar"),
+            "patient": ("sabrina@AgendaMed.com", "Sabrina"),
         }
-        for role, email in expected.items():
+        for role, (email, name) in expected.items():
             with self.subTest(role=role):
                 response = client.post(f"/api/demo-login/{role}")
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.get_json()["usuario"]["email"], email)
+                self.assertEqual(response.get_json()["usuario"]["nome"], name)
                 self.assertTrue(response.get_json()["token"])
 
         self.assertEqual(client.post("/api/demo-login/unknown").status_code, 404)
@@ -329,6 +330,7 @@ class BackendTests(unittest.TestCase):
         })
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.get_json()['usuario']['email'], 'admin@AgendaMed.com')
+        self.assertEqual(resp.get_json()['usuario']['nome'], 'Helena')
         self.assertTrue(resp.get_json()["token"])
         self.assertNotIn("senha", resp.get_json()["usuario"])
         stored_user = self.repository.get_by_id("usuarios", 1)
