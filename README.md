@@ -42,9 +42,14 @@ Para testar os três acessos localmente, use `run_demo.py`; ele carrega fixtures
 em memória e descarta alterações ao reiniciar. No serviço principal, os botões
 de exemplo autenticam contas já existentes no MongoDB. Ative
 `DEMO_LOGIN_ENABLED=true` somente quando o banco contiver dados fictícios e
-confirme que as três contas de exemplo com senha `123456` estão cadastradas.
+confirme que `admin.qa1@callmed.test`, `medico.qa1@callmed.test` e
+`paciente.qa1@callmed.test` (senha `123456`) estão cadastradas pelo seed.
 Elas não são criadas automaticamente. Alterações, inclusive as do
 administrador, ficam persistidas no banco.
+
+O frontend consulta `GET /api/public-config` antes do login e exibe os botões de
+demonstração somente quando a API informa `demoLoginEnabled: true`. Assim,
+instalações com a rota desativada não mostram atalhos que levariam a `404`.
 
 ### Windows (PowerShell)
 

@@ -18,6 +18,13 @@ real, nenhum e-mail recebe mensagens e todos os telefones/CRMs são inválidos.
 
 Senha comum de desenvolvimento para todas as contas abaixo: `123456`.
 
+Os botões de demonstração (`/api/demo-login/<role>`) tentam primeiro
+`admin.qa1@callmed.test`, `medico.qa1@callmed.test` e
+`paciente.qa1@callmed.test`. Se o seed ainda não tiver sido aplicado, eles usam
+como fallback as contas legadas `admin@AgendaMed.com`, `altemar@clinica.com` e
+`sabrina@AgendaMed.com`. Esse fallback existe apenas para não quebrar instalações
+já publicadas; nenhuma conta real é alterada.
+
 | Perfil | E-mail | Permissões |
 |---|---|---|
 | Administrador | `admin.qa1@callmed.test` | CRUD administrativo, aprovação de profissionais, auditoria |
@@ -49,10 +56,13 @@ O conjunto cria, de forma determinística:
   de pré-triagem concluída.
 
 Todos os registros possuem `dataOrigin: "demo"`, `demoCode` prefixado por
-`DEMO-`, `demoScope: "callmed-local-demo-v1"` e `seedVersion: 1`. O marcador
-`isDemo` é deliberadamente omitido dos profissionais para que as regras de
-negócio permitam agendamentos e buscas durante os testes; a identificação dos
-registros fictícios é feita pelos demais campos.
+`DEMO-`, `demoScope: "callmed-local-demo-v1"` e `seedVersion: 1`. Esses campos
+são apenas metadados de identificação: **não alteram as regras de negócio**. O
+marcador `isDemo` é deliberadamente omitido de todos os registros operacionais,
+pois o backend o usa para ocultar profissionais, agendamentos e notificações e
+para bloquear agendamentos. Assim, os dados fictícios aparecem em buscas,
+agendas, notificações e indicadores exatamente como dados reais durante os
+testes.
 
 ## Execução isolada em memória
 
@@ -72,7 +82,10 @@ Para listar contas e a senha fictícia sem escrever no banco:
 ## Seed MongoDB de teste/homologação
 
 O seed persistente só é necessário para validar o repositório Mongo. Ele exige
-flag explícita e URI de teste; nunca aponte para o banco de produção.
+flag explícita e URI de teste; nunca aponte para o banco de produção. O guard
+bloqueia `ENVIRONMENT`, `ENV`, `RAILWAY_ENVIRONMENT`, `RENDER`,
+`RENDER_SERVICE_ID`, nomes de banco produtivos e hosts de URI que contenham
+`callmed`, `prod` ou `production`.
 
 ```powershell
 $env:ALLOW_DEMO_DATA = "true"
@@ -82,9 +95,11 @@ $env:DB_NAME = "callmed_test"
 .\.venv\Scripts\python.exe scripts\seed_demo_agenda.py --verify
 ```
 
-O comando sem `--dry-run` cria ou atualiza somente documentos identificados por
-`demoCode`. Se um ID pertencer a um registro não fictício, o seed aborta sem
-sobrescrever nada.
+`--dry-run` e `--verify` são somente leitura: o primeiro mostra o plano e o
+segundo valida integridade referencial e `seedVersion` sem gravar nada. O
+comando sem nenhuma dessas flags cria ou atualiza somente documentos
+identificados por `demoCode`. Se um ID pertencer a um registro não fictício, o
+seed aborta sem sobrescrever nada.
 
 ## Limpeza segura
 

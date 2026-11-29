@@ -131,10 +131,10 @@ class AppointmentService:
 
         events = []
         for record in records:
-            is_demo = (
-                record.get("isDemo") is True
-                or str(record.get("dataOrigin", "")).casefold() == "demo"
-            )
+            # ``dataOrigin`` é apenas metadado de origem. Registros fictícios
+            # operacionais devem aparecer normalmente; somente ``isDemo``
+            # sinaliza conteúdo que deve ficar oculto das rotinas reais.
+            is_demo = record.get("isDemo") is True
             if is_demo and not include_demo:
                 continue
             if doctor_filter and str(
@@ -277,10 +277,7 @@ class AppointmentService:
                         "fim": block.get("fim"),
                         "motivo": block.get("motivo") or "Horário bloqueado",
                         "isBlock": True,
-                        "isDemo": bool(
-                            doctor.get("isDemo") is True
-                            or str(doctor.get("dataOrigin", "")).casefold() == "demo"
-                        ),
+                        "isDemo": bool(doctor.get("isDemo") is True),
                     }
                 )
 
@@ -555,7 +552,7 @@ class AppointmentService:
             for appt in self.repository.get_all("agendamentos"):
                 if str(as_id(appt.get("medicoId", appt.get("medico_id")))) != doctor_id_str:
                     continue
-                if appt.get("isDemo") is True or str(appt.get("dataOrigin", "")).casefold() == "demo":
+                if appt.get("isDemo") is True:
                     continue
                 if normalize_text(appt.get("status")) in INACTIVE_APPOINTMENT_STATUSES:
                     continue
@@ -773,7 +770,6 @@ class AppointmentService:
             for record in self.repository.get_all("agendamentos")
             if str(as_id(record.get("medicoId", record.get("medico_id")))) == doctor_id
             and record.get("isDemo") is not True
-            and str(record.get("dataOrigin", "")).casefold() != "demo"
         ]
         patients_by_id = {
             str(as_id(item.get("id"))): item
@@ -900,7 +896,6 @@ class AppointmentService:
             if str(as_id(record.get("medicoId", record.get("medico_id")))) == doctor_id_str
             and str(as_id(record.get("pacienteId", record.get("paciente_id")))) == patient_id_str
             and record.get("isDemo") is not True
-            and str(record.get("dataOrigin", "")).casefold() != "demo"
         ]
         if not appointments:
             raise ServiceError(
@@ -1335,7 +1330,6 @@ class AppointmentService:
     ):
         if (
             appointment.get("isDemo") is True
-            or str(appointment.get("dataOrigin", "")).casefold() == "demo"
             or patient.get("isDemo") is True
             or doctor.get("isDemo") is True
         ):
@@ -2065,7 +2059,6 @@ class AppointmentService:
             for record in self.repository.get_all("agendamentos")
             if str(as_id(record.get("medicoId", record.get("medico_id")))) == doctor_id_str
             and record.get("isDemo") is not True
-            and str(record.get("dataOrigin", "")).casefold() != "demo"
         ]
 
         pending_statuses = {"pendente", "pendente_confirmacao", "agendado"}

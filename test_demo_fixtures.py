@@ -4,7 +4,11 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from scripts.seed_demo_agenda import clean_demo, require_demo_environment
+from scripts.seed_demo_agenda import (
+    clean_demo,
+    require_demo_environment,
+    upsert_demo,
+)
 
 with patch.dict(os.environ, {"SECRET_KEY": "test-secret-key-for-callmed"}):
     from app import create_app
@@ -12,6 +16,7 @@ with patch.dict(os.environ, {"SECRET_KEY": "test-secret-key-for-callmed"}):
 from services.demo_fixtures import (
     DEMO_PASSWORD,
     DEMO_SCOPE,
+    SEED_VERSION,
     build_demo_fixtures,
     seed_in_memory,
 )
@@ -162,6 +167,18 @@ class FakeCollection:
         return SimpleNamespace(deleted_count=removed)
 
 
+class UpsertCollection:
+    def __init__(self):
+        self.documents = []
+
+    def find_one(self, query):
+        return None
+
+    def insert_one(self, document):
+        self.documents.append(document)
+        return SimpleNamespace(inserted_id=len(self.documents))
+
+
 class DemoSeedSafetyTests(unittest.TestCase):
     def test_seed_environment_guards(self):
         with patch.dict(
@@ -196,6 +213,44 @@ class DemoSeedSafetyTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "produção"):
                 require_demo_environment()
+
+    def test_render_and_production_uri_are_blocked(self):
+        with patch.dict(
+            os.environ,
+            {
+                "RENDER": "true",
+                "ALLOW_DEMO_DATA": "true",
+                "MONGO_URI": "mongodb://test-only",
+                "DB_NAME": "callmed_test",
+            },
+            clear=True,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "produção"):
+                require_demo_environment()
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALLOW_DEMO_DATA": "true",
+                "MONGO_URI": "mongodb://callmed-prod.example.net",
+                "DB_NAME": "callmed_test",
+            },
+            clear=True,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "produção"):
+                require_demo_environment()
+
+    def test_upsert_keeps_fixtures_operational(self):
+        collection = UpsertCollection()
+        upsert_demo(
+            collection,
+            "DEMO-MED-001",
+            {"id": 9630, "nome": "Médico fictício"},
+        )
+        document = collection.documents[0]
+        self.assertNotIn("isDemo", document)
+        self.assertEqual(document["dataOrigin"], "demo")
+        self.assertEqual(document["seedVersion"], SEED_VERSION)
 
     def test_clean_removes_only_fictitious_documents(self):
         database = SimpleNamespace(

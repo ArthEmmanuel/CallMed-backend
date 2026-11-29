@@ -60,7 +60,7 @@ class NotificationService:
         for appt in self.repository.get_all("agendamentos"):
             if str(as_id(appt.get("medicoId", appt.get("medico_id")))) != doctor_id:
                 continue
-            if appt.get("isDemo") is True or str(appt.get("dataOrigin", "")).casefold() == "demo":
+            if appt.get("isDemo") is True:
                 continue
             appt_date = str(appt.get("data", ""))[:10]
             if appt_date not in {today_iso, tomorrow_iso}:

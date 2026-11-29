@@ -122,6 +122,22 @@ class DemoJourneyTests(unittest.TestCase):
         self.assertEqual(marked.status_code, 200, marked.get_data(as_text=True))
         self.assertTrue(marked.get_json()["lida"])
 
+    def test_demo_login_prefere_contas_canonicas(self):
+        app = criar_app(self.repository, DEMO_LOGIN_ENABLED=True)
+        client = app.test_client()
+        expected = {
+            "admin": "admin.qa1@callmed.test",
+            "doctor": "medico.qa1@callmed.test",
+            "patient": "paciente.qa1@callmed.test",
+        }
+        for role, email in expected.items():
+            with self.subTest(role=role):
+                response = client.post(f"/api/demo-login/{role}")
+                self.assertEqual(
+                    response.status_code, 200, response.get_data(as_text=True)
+                )
+                self.assertEqual(response.get_json()["usuario"]["email"], email)
+
     def test_cadastro_publico_e_listagem_administrativa(self):
         email = "jornada.nova@callmed.test"
         registration = {
@@ -145,6 +161,69 @@ class DemoJourneyTests(unittest.TestCase):
         profile = self.client.get("/api/auth/me", headers=new_headers)
         self.assertEqual(profile.status_code, 200)
         self.assertEqual(profile.get_json()["email"], email)
+
+    def test_configuracao_publica_informa_estado_do_demo_login(self):
+        disabled = self.client.get("/api/public-config")
+        self.assertEqual(disabled.status_code, 200)
+        self.assertFalse(disabled.get_json()["demoLoginEnabled"])
+
+        enabled = criar_app(self.repository, DEMO_LOGIN_ENABLED=True).test_client()
+        response = enabled.get("/api/public-config")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["demoLoginEnabled"])
+
+    def test_dados_ficticios_sao_operacionais(self):
+        seeded = self.repository.find_by_field(
+            "agendamentos", "demoCode", "DEMO-AGD-007"
+        )
+        self.assertIsNotNone(seeded)
+        self.assertNotIn("isDemo", seeded)
+        self.assertEqual(seeded.get("dataOrigin"), "demo")
+        self.assertNotIn(
+            seeded.get("status"), ("cancelado", "recusado", "concluido")
+        )
+
+        patient_headers = self.patient_headers
+        doctor_headers = autenticar(self.client, "medico.qa3@callmed.test")
+        for headers in (patient_headers, doctor_headers):
+            response = self.client.get("/api/agendamentos", headers=headers)
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+            self.assertIn(
+                seeded["id"], [item["id"] for item in response.get_json()]
+            )
+
+        summary = self.client.get(
+            "/api/profissional/resumo", headers=doctor_headers
+        )
+        self.assertEqual(summary.status_code, 200, summary.get_data(as_text=True))
+
+        notifications = self.client.get(
+            "/api/notificacoes", headers=patient_headers
+        )
+        self.assertEqual(
+            notifications.status_code, 200, notifications.get_data(as_text=True)
+        )
+        self.assertTrue(
+            any(
+                item.get("referenciaId") == seeded["id"]
+                for item in notifications.get_json()
+            )
+        )
+
+        conflict = self.client.post(
+            "/api/agendamentos",
+            json={
+                "pacienteId": self.repository.find_by_field(
+                    "pacientes", "demoCode", "DEMO-PAC-001"
+                )["id"],
+                "medicoId": seeded["medicoId"],
+                "data": seeded["data"],
+                "hora": seeded["hora"],
+                "clientRequestId": "jornada-qa-conflito-ficticio",
+            },
+            headers=self.patient_headers,
+        )
+        self.assertIn(conflict.status_code, (400, 409), conflict.get_data(as_text=True))
 
     def test_fluxos_negativos_e_autorizacao(self):
         self.assertEqual(

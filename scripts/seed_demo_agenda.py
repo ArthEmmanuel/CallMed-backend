@@ -11,6 +11,7 @@ import re
 import sys
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -19,11 +20,13 @@ from services.demo_fixtures import (
     DEMO_COLLECTIONS,
     DEMO_PASSWORD,
     DEMO_SCOPE,
+    SEED_VERSION,
     build_demo_fixtures,
 )
 
 TRUTHY = {"true", "1", "yes"}
 UNSAFE_DB_NAMES = {"callmed", "production", "prod"}
+UNSAFE_URI_MARKERS = ("callmed", "production", "prod")
 
 
 def _flag(name: str) -> bool:
@@ -37,7 +40,17 @@ def is_production():
         or os.getenv("RAILWAY_ENVIRONMENT")
         or ""
     ).strip().casefold()
-    return environment in {"production", "prod", "railway-production"}
+    if environment in {"production", "prod", "railway-production"}:
+        return True
+    return _flag("RENDER") or bool(os.getenv("RENDER_SERVICE_ID"))
+
+
+def mongo_uri_is_production():
+    try:
+        host = (urlsplit(os.getenv("MONGO_URI", "")).hostname or "").casefold()
+    except ValueError:
+        return False
+    return any(marker in host for marker in UNSAFE_URI_MARKERS)
 
 
 def require_demo_environment():
@@ -50,6 +63,12 @@ def require_demo_environment():
     if not os.getenv("MONGO_URI"):
         raise RuntimeError(
             "MONGO_URI de teste/homologação é obrigatório para executar o seed."
+        )
+    if mongo_uri_is_production() and not _flag("ALLOW_DEMO_DB_NAME_OVERRIDE"):
+        raise RuntimeError(
+            "MONGO_URI parece apontar para um cluster de produção. Use uma "
+            "instância isolada de teste ou defina ALLOW_DEMO_DB_NAME_OVERRIDE=true "
+            "apenas em CI descartável."
         )
 
     db_name = (os.getenv("DB_NAME") or "callmed_test").strip().casefold()
@@ -96,12 +115,16 @@ def upsert_demo(collection, demo_code, document):
                 "o seed não pode sobrescrever dados reais."
             )
 
+    # ``isDemo`` não é aplicado de propósito: os profissionais e agendamentos
+    # fictícios precisam participar das regras normais de busca e agendamento.
+    # A identificação de demonstração usa apenas metadados (demoCode,
+    # dataOrigin, demoScope, seedVersion), que não alteram o negócio.
     marked = {
         **document,
-        "isDemo": True,
         "dataOrigin": "demo",
         "demoCode": demo_code,
         "demoScope": DEMO_SCOPE,
+        "seedVersion": SEED_VERSION,
     }
     if existing:
         collection.replace_one({"_id": existing["_id"]}, marked)
@@ -139,6 +162,16 @@ def seed(database, today=None, dry_run=False):
 def verify_demo(database):
     """Confere integridade referencial mínima dos registros fictícios atuais."""
     pattern = re.compile(r"^DEMO-")
+    for name in DEMO_COLLECTIONS:
+        collection = getattr(database, name, None)
+        if collection is None:
+            continue
+        for item in collection.find({"demoCode": pattern}):
+            if item.get("seedVersion") != SEED_VERSION:
+                raise RuntimeError(
+                    f"{name}/{item.get('demoCode')} com seedVersion inesperado."
+                )
+
     patient_ids = {
         item.get("id")
         for item in database.pacientes.find({"demoCode": pattern})
@@ -208,9 +241,7 @@ def main():
         list_accounts()
         return
 
-    if not (args.clean or args.dry_run):
-        require_demo_environment()
-    elif args.clean:
+    if not args.dry_run:
         require_demo_environment()
 
     db_name = (os.getenv("DB_NAME") or "callmed_test").strip()
@@ -228,6 +259,13 @@ def main():
     )
     database = module.db
 
+    if args.verify:
+        verified = verify_demo(database)
+        print("Integridade referencial verificada (nenhuma escrita realizada):")
+        for name, count in verified.items():
+            print(f"  {name}: {count}")
+        return
+
     if args.clean:
         removed = clean_demo(database)
         print("Registros fictícios removidos:")
@@ -239,12 +277,6 @@ def main():
     print("Registros fictícios criados ou atualizados:")
     for name, count in counts.items():
         print(f"  {name}: {count}")
-
-    if args.verify:
-        verified = verify_demo(database)
-        print("Integridade referencial verificada:")
-        for name, count in verified.items():
-            print(f"  {name}: {count}")
 
 
 if __name__ == "__main__":

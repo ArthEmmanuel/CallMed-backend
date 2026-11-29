@@ -30,10 +30,11 @@ DEMO_COLLECTIONS = (
 
 
 def _stamp(code: str, record: dict) -> dict:
-    # ``isDemo`` é intencionalmente omitido: o backend oculta profissionais com
-    # esse marcador e impede agendamentos. Os registros fictícios precisam ser
-    # operacionais em testes, por isso são identificados por ``dataOrigin`` e
-    # ``demoCode``, que não alteram as regras de negócio.
+    # ``isDemo`` é intencionalmente omitido: o backend usa esse marcador para
+    # ocultar registros e impedir agendamentos. Os registros fictícios precisam
+    # ser operacionais em testes e são identificados apenas por metadados
+    # (``dataOrigin``, ``demoCode``, ``demoScope``, ``seedVersion``), que não
+    # alteram as regras de negócio.
     return {
         **record,
         "dataOrigin": "demo",
@@ -286,9 +287,23 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
             )
         )
 
+        status_titles = {
+            "pendente_confirmacao": "Solicitação pendente",
+            "confirmado": "Consulta confirmada",
+            "confirmada": "Consulta confirmada",
+            "reagendado": "Consulta reagendada",
+            "reagendada": "Consulta reagendada",
+            "concluido": "Consulta concluída",
+            "concluida": "Consulta concluída",
+            "cancelado": "Consulta cancelada",
+            "cancelada": "Consulta cancelada",
+            "recusado": "Solicitação recusada",
+            "recusada": "Solicitação recusada",
+        }
+        display_status = status_titles.get(status, "Consulta agendada")
         recipients = (
-            (patient_user_ids[patient_index], "paciente", f"Consulta {status.replace('_', ' ')}"),
-            (doctor_user_ids[doctor_index], "agenda", f"Agenda: consulta {status.replace('_', ' ')}"),
+            (patient_user_ids[patient_index], "paciente", display_status),
+            (doctor_user_ids[doctor_index], "agenda", f"Agenda: {display_status}"),
         )
         for recipient_id, category, title in recipients:
             notification_id += 1
