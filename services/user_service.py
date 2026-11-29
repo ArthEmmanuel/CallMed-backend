@@ -44,15 +44,8 @@ class UserService:
             self.repository.replace("usuarios", user)
         return user
 
-    def login(self, email, password):
-        return sanitize_user(self.authenticate(email, password))
-
     def get_auth_user(self, user_id):
         return self._find_user(self._parse_id(user_id))
-
-    @staticmethod
-    def public_user(user):
-        return sanitize_user(user)
 
     def list_users(self, actor):
         self._require_admin(actor)

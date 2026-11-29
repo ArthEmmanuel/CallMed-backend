@@ -989,12 +989,6 @@ class AppointmentService:
             "consultas": history,
         }
 
-    def list_appointments(self):
-        return [
-            normalize_appointment(item)
-            for item in self.repository.get_all("agendamentos")
-        ]
-
     def list_appointments_for(self, actor):
         records = self.repository.get_all("agendamentos")
         if not is_admin(actor):

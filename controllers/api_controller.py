@@ -227,18 +227,6 @@ class ApiController:
         )
         return jsonify(clinic), status
 
-    def delete_clinic(self, clinic_id):
-        return jsonify(
-            self.directory.delete_record(
-                "clinicas",
-                clinic_id,
-                "Clínica",
-                response_key="clinica",
-                message="Clínica excluída",
-                actor=g.authenticated_user,
-            )
-        )
-
     def clinic_by_id(self, clinic_id):
         actor = g.authenticated_user
         if request.method == "GET":

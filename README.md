@@ -13,6 +13,7 @@ configuração local legada.
 ## Conteúdo
 
 - [Tutorial rápido](#tutorial-rápido)
+- [Dados fictícios isolados](#dados-fictícios-isolados)
 - [Requisitos](#requisitos)
 - [Instalação e execução local](#instalação-e-execução-local)
 - [Configuração de ambiente](#configuração-de-ambiente)
@@ -100,6 +101,15 @@ npm run dev
 
 Abra `http://localhost:5173`. Mantenha os dois terminais abertos enquanto usa
 o sistema e pressione `Ctrl+C` em cada um para encerrar.
+
+## Dados fictícios isolados
+
+O conjunto reproduzível de contas, clínicas, especialidades, agendamentos,
+notificações e histórico usado nos testes está documentado em
+[`docs/dados_ficticios.md`](docs/dados_ficticios.md). O servidor isolado
+`scripts/e2e_server.py` carrega esses dados em memória, sem MongoDB; o seed
+`scripts/seed_demo_agenda.py` pode aplicá-los somente a um banco de teste
+explícito, com `--dry-run`, `--verify` e `--clean` seguros.
 
 ## Instalação e execução local
 

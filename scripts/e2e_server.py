@@ -4,10 +4,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import create_app
+from services.demo_fixtures import seed_in_memory
 from test_backend import InMemoryRepository
 
 
 repository = InMemoryRepository()
+seed_in_memory(repository)
 app = create_app(
     repository=repository,
     config_overrides={
