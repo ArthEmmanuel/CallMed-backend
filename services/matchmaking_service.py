@@ -784,9 +784,21 @@ class MatchmakingService:
 
     @staticmethod
     def _locations(doctor, clinics):
-        values = [doctor.get("localizacao"), doctor.get("endereco"), doctor.get("cidade")]
+        values = [
+            doctor.get("localizacao"),
+            doctor.get("endereco"),
+            doctor.get("cidade"),
+            doctor.get("bairro"),
+        ]
         for item in clinics:
-            values.extend((item.get("localizacao"), item.get("cidade"), item.get("endereco")))
+            values.extend(
+                (
+                    item.get("localizacao"),
+                    item.get("cidade"),
+                    item.get("bairro"),
+                    item.get("endereco"),
+                )
+            )
         return [value for value in values if isinstance(value, str)]
 
     def _profile_values(self, doctor, clinics, specialties):

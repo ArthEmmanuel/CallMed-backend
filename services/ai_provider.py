@@ -7,6 +7,7 @@ urgency, diagnose, select doctors, or create appointments.
 import json
 import re
 import socket
+from datetime import datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
@@ -41,6 +42,13 @@ FOLLOW_UP_FIELD_IDS = (
     "circunstancias",
     "impacto",
 )
+PREFERENCE_FIELDS = (
+    "modalidade",
+    "periodo",
+    "data_desejada",
+    "localizacao",
+    "genero_profissional",
+)
 
 INTERPRETATION_SCHEMA = {
     "type": "object",
@@ -73,6 +81,21 @@ INTERPRETATION_SCHEMA = {
             ]
         },
         "uncertain": {"type": "boolean"},
+        "preference_updates": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "field": {"type": "string", "enum": list(PREFERENCE_FIELDS)},
+                    "value": {"type": "string"},
+                    "evidence": {"type": "string"},
+                    "mandatory": {"type": "boolean"},
+                    "explicit": {"type": "boolean"},
+                },
+                "required": ["field", "value", "evidence", "mandatory", "explicit"],
+                "additionalProperties": False,
+            },
+        },
     },
     "required": [
         "assistant_response",
@@ -87,6 +110,7 @@ INTERPRETATION_SCHEMA = {
         "circumstances",
         "next_field",
         "uncertain",
+        "preference_updates",
     ],
     "additionalProperties": False,
 }
@@ -114,7 +138,21 @@ SYSTEM_INSTRUCTIONS = (
     "uncertain=true e deixe campos não confirmados nulos. Não complete "
     "duração, intensidade, frequência, região ou sintomas que não foram "
     "informados. Escolha next_field somente entre campos ainda ausentes que "
-    "ajudem a esclarecer a mensagem; use null se nenhuma pergunta for necessária."
+    "ajudem a esclarecer a mensagem; use null se nenhuma pergunta for necessária. "
+    "Extraia preference_updates somente quando a pessoa declarar explicitamente "
+    "uma preferência nesta mensagem, mesmo que tenha respondido fora da ordem. "
+    "Não use contexto ou inferência para preencher preferências. Use os campos "
+    "modalidade (presencial/online/sem_preferencia), periodo "
+    "(manha/tarde/noite/sem_preferencia), data_desejada (somente data futura "
+    "clara em AAAA-MM-DD), localizacao (cidade ou bairro escrito pela pessoa, "
+    "sem coordenadas ou identificadores) e genero_profissional "
+    "(feminino/masculino/sem_preferencia). Marque mandatory=true apenas quando "
+    "a pessoa disser que aceita exclusivamente aquele gênero; preferência "
+    "flexível usa false. Cada item explícito usa explicit=true e evidence deve "
+    "ser um trecho curto copiado literalmente da mensagem atual que sustente "
+    "o valor; não use texto de mensagens anteriores como evidence. Não invente "
+    "IDs, profissionais, clínicas, horários, disponibilidade, distâncias, "
+    "especialidades ou dados de localização."
 )
 
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
@@ -196,6 +234,71 @@ def validate_interpretation(payload):
 
     if not isinstance(payload["uncertain"], bool):
         raise AIProviderError("A IA não informou o nível de incerteza.")
+
+    updates = payload["preference_updates"]
+    if not isinstance(updates, list) or len(updates) > len(PREFERENCE_FIELDS):
+        raise AIProviderError("A IA retornou preferências em formato inválido.")
+    validated_updates = []
+    seen_fields = set()
+    allowed_values = {
+        "modalidade": {"presencial", "online", "sem_preferencia"},
+        "periodo": {"manha", "tarde", "noite", "sem_preferencia"},
+        "data_desejada": None,
+        "localizacao": None,
+        "genero_profissional": {"feminino", "masculino", "sem_preferencia"},
+    }
+    for update in updates:
+        if (
+            not isinstance(update, dict)
+            or set(update)
+            != {"field", "value", "evidence", "mandatory", "explicit"}
+            or update.get("field") not in PREFERENCE_FIELDS
+            or not isinstance(update.get("value"), str)
+            or not isinstance(update.get("evidence"), str)
+            or not isinstance(update.get("mandatory"), bool)
+            or not isinstance(update.get("explicit"), bool)
+        ):
+            raise AIProviderError("A IA retornou uma preferência em formato inválido.")
+        field = update["field"]
+        value = update["value"].strip()
+        evidence = update["evidence"].strip()
+        if field in seen_fields:
+            continue
+        seen_fields.add(field)
+        if (
+            not update["explicit"]
+            or not value
+            or len(value) > 100
+            or not evidence
+            or len(evidence) > 200
+        ):
+            continue
+        if field != "genero_profissional" and update["mandatory"]:
+            continue
+        if allowed_values[field] is not None and value not in allowed_values[field]:
+            continue
+        if field == "data_desejada":
+            try:
+                parsed_date = datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                continue
+            if parsed_date.strftime("%Y-%m-%d") != value:
+                continue
+        if field == "localizacao" and re.fullmatch(
+            r"\s*-?\d{1,3}(?:\.\d+)?\s*[,;/]\s*-?\d{1,3}(?:\.\d+)?\s*",
+            value,
+        ):
+            continue
+        validated_updates.append(
+            {
+                "field": field,
+                "value": value,
+                "evidence": evidence,
+                "mandatory": update["mandatory"],
+                "explicit": True,
+            }
+        )
+    payload["preference_updates"] = validated_updates
 
     return payload
 

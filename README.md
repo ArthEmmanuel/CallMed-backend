@@ -559,6 +559,15 @@ dados e preferências, sem IDs de paciente nem coordenadas. Remove e-mails,
 telefones e CPFs detectáveis, o que reduz dados enviados, mas não garante
 anonimização completa.
 
+A mesma saída estruturada pode registrar preferências que a pessoa declarou
+explicitamente fora da ordem: data, período, modalidade, bairro/cidade digitados
+e preferência por médica ou médico. O backend valida cada valor; a IA não cria
+localização, coordenadas, IDs ou resultados. O resumo preserva as preferências
+capturadas antes da confirmação, e a entrevista pergunta apenas o que ainda
+falta, permitindo pular região e preferência profissional. A etapa de busca usa
+o catálogo e os filtros reais de matchmaking. Bairro só é filtrado contra dados
+de atendimento cadastrados, sem geocodificação ou distância estimada.
+
 Quando esse provedor está habilitado, cada conversa pede autorização antes
 da coleta de sintomas para interpretação externa. Depois do aceite, a mensagem
 atual e os campos clínicos selecionados do relato podem ser enviados; a resposta
@@ -584,7 +593,7 @@ das mensagens; consulte a [página oficial do modelo](https://developers.openai.
 e a [tabela oficial de preços](https://openai.com/api/pricing/) antes de
 habilitar e defina limites/orçamento no projeto.
 
-As referências consultadas em 2026-11-27 documentam saída JSON com schema na
+As referências consultadas em 2026-11-29 documentam saída JSON com schema na
 [OpenAI](https://platform.openai.com/docs/guides/structured-outputs), no
 [Gemini](https://ai.google.dev/gemini-api/docs/structured-output) e no
 [Claude](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).

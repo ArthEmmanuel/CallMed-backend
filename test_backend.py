@@ -281,6 +281,8 @@ class BackendTests(unittest.TestCase):
             "data_desejada": "sem preferência",
             "periodo": "sem preferência",
             "modalidade": "sem preferência",
+            "localizacao_match": "pular",
+            "genero_profissional_match": "pular",
         }
         while response.get_json()["estado"] != "pending_matchmaking":
             waiting_for = response.get_json().get("aguardando")
@@ -1404,6 +1406,68 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(no_coordinates.status_code, 200)
         self.assertEqual(no_coordinates.get_json()["recomendacoes"], [])
 
+    def test_matchmaking_filters_by_provider_service_neighborhood(self):
+        self.repository.collections["medicos"].append(
+            {
+                "id": 78,
+                "nome": "Cardiologista em Boa Viagem",
+                "especialidade": "Cardiologia",
+                "status": "ativo",
+                "bairro": "Boa Viagem",
+                "modalidade": ["online"],
+            }
+        )
+        response = self.client.post(
+            "/api/matchmaking",
+            json={
+                "modo": "busca_tradicional",
+                "pacienteId": 3,
+                "especialidade": "Cardiologia",
+                "bairro": "Boa Viagem",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in response.get_json()["recomendacoes"]],
+            [78],
+        )
+
+    def test_natural_no_gender_preference_can_finish_optional_question(self):
+        repository = InMemoryRepository()
+        service = TriageService(repository)
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+        conversation["estado"] = "collecting_preferences"
+        conversation["status"] = "collecting_preferences"
+        conversation["aguardando"] = "genero_profissional_match"
+        conversation["preferencias"].update(
+            {
+                "periodo": "manha",
+                "modalidade": "online",
+                "bairro": "Boa Viagem",
+            }
+        )
+        conversation["preferencias_metadados"] = {
+            "data_desejada": {
+                "respondida": True,
+                "origem": "resposta_direta",
+                "confirmada": True,
+            }
+        }
+        repository.replace("triagens", conversation)
+
+        updated = service.send_message(
+            conversation["id"], "Não tenho preferência de gênero", actor
+        )
+
+        self.assertEqual(updated["estado"], "pending_matchmaking")
+        self.assertIsNone(updated["preferencias"]["genero_profissional"])
+        self.assertFalse(updated["preferencias"]["genero_obrigatorio"])
+        self.assertTrue(
+            updated["preferencias_metadados"]["genero_profissional"]["respondida"]
+        )
+
     def test_conversational_intent_updates_preferences_without_presuming_gender(self):
         client = self.app.test_client()
         login = client.post(
@@ -1435,6 +1499,146 @@ class BackendTests(unittest.TestCase):
         preferences = gender.get_json()["preferencias"]
         self.assertEqual(preferences["genero_profissional"], "feminino")
         self.assertFalse(preferences["genero_obrigatorio"])
+
+    def test_structured_ai_preferences_are_reviewed_and_passed_to_matchmaking(self):
+        class PreferenceProvider:
+            name = "synthetic-test"
+            model = "fixture"
+
+            def interpret(self, message, _context=None):
+                updates = []
+                if message.casefold().startswith("sim,"):
+                    updates = [
+                        {
+                            "field": "modalidade",
+                            "value": "online",
+                            "evidence": "online",
+                            "mandatory": False,
+                            "explicit": True,
+                        },
+                        {
+                            "field": "periodo",
+                            "value": "manha",
+                            "evidence": "de manhã",
+                            "mandatory": False,
+                            "explicit": True,
+                        },
+                        {
+                            "field": "localizacao",
+                            "value": "Boa Viagem",
+                            "evidence": "Boa Viagem",
+                            "mandatory": False,
+                            "explicit": True,
+                        },
+                        {
+                            "field": "genero_profissional",
+                            "value": "feminino",
+                            "evidence": "uma médica",
+                            "mandatory": False,
+                            "explicit": True,
+                        },
+                    ]
+                return CallMedAIProviderTests.valid_interpretation(
+                    assistant_response="Entendi as preferências que você informou.",
+                    preference_updates=updates,
+                )
+
+        repository = InMemoryRepository()
+        provider = PreferenceProvider()
+        service = TriageService(repository, ai_provider=provider)
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+        conversation["dados"].update(
+            {
+                "queixa_principal": "acompanhamento do coração",
+                "categorias": ["cardiovascular"],
+                "verificacao_seguranca": "sem_sinal_grave_relatado",
+            }
+        )
+        conversation["estado"] = "triage_summary"
+        conversation["status"] = "triage_summary"
+        conversation["resumo"] = service._build_summary(conversation)
+        service._ask(
+            conversation,
+            "confirmar_resumo",
+            conversation["resumo"] + "\n\nEste resumo está correto?",
+            state="triage_summary",
+        )
+        repository.replace("triagens", conversation)
+
+        confirmed = service.send_message(
+            conversation["id"],
+            "Sim, prefiro atendimento online de manhã, perto de Boa Viagem e uma médica.",
+            actor,
+        )
+        self.assertEqual(confirmed["aguardando"], "data_desejada")
+        self.assertEqual(confirmed["preferencias"]["modalidade"], "online")
+        self.assertEqual(confirmed["preferencias"]["periodo"], "manha")
+        self.assertEqual(confirmed["preferencias"]["bairro"], "Boa Viagem")
+        self.assertEqual(
+            confirmed["preferencias"]["genero_profissional"], "feminino"
+        )
+        self.assertIsNone(confirmed["preferencias"]["latitude"])
+        self.assertIsNone(confirmed["preferencias"]["longitude"])
+        self.assertFalse(
+            confirmed["preferencias_metadados"]["bairro"]["confirmada"]
+        )
+        self.assertIn("Boa Viagem", confirmed["mensagens"][-2]["conteudo"])
+
+        date_answer = service.send_message(
+            conversation["id"],
+            "sem preferência",
+            actor,
+        )
+        self.assertEqual(date_answer["estado"], "pending_matchmaking")
+        self.assertEqual(
+            date_answer["matchmaking"]["entrada"]["preferencias"]["bairro"],
+            "Boa Viagem",
+        )
+        self.assertEqual(
+            date_answer["matchmaking"]["entrada"]["preferencias"][
+                "genero_profissional"
+            ],
+            "feminino",
+        )
+
+        repository.collections["medicos"].append(
+            {
+                "id": 88,
+                "nome": "Profissional cadastrado em Boa Viagem",
+                "especialidade": "Cardiologia",
+                "especialidades": ["Cardiologia"],
+                "status": "ativo",
+                "bairro": "Boa Viagem",
+                "modalidade": ["online"],
+                "generoProfissional": "feminino",
+            }
+        )
+        matching_app = create_app(
+            repository=repository,
+            config_overrides={"SECRET_KEY": "test-secret-key-for-callmed"},
+        )
+        matching_client = matching_app.test_client()
+        admin_login = matching_client.post(
+            "/api/login",
+            json={"email": "admin@AgendaMed.com", "senha": "123456"},
+        )
+        matching = matching_client.post(
+            "/api/matchmaking",
+            json={
+                "modo": "pre_triagem",
+                "triagemId": conversation["id"],
+                "especialidade": "Cardiologia",
+            },
+            headers={
+                "Authorization": f"Bearer {admin_login.get_json()['token']}"
+            },
+        )
+        self.assertEqual(matching.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in matching.get_json()["recomendacoes"]],
+            [88],
+        )
 
     def test_matchmaking_name_search_is_partial_case_and_accent_insensitive(self):
         response = self.client.post(
@@ -2191,6 +2395,21 @@ class BackendTests(unittest.TestCase):
             json={"mensagem": "online"},
             headers=headers,
         )
+        self.assertEqual(modality.status_code, 200)
+        self.assertEqual(modality.get_json()["aguardando"], "localizacao_match")
+
+        location = patient_client.post(
+            f"/api/triagem/conversas/{conversation_id}/mensagens",
+            json={"mensagem": "pular"},
+            headers=headers,
+        )
+        self.assertEqual(location.get_json()["aguardando"], "genero_profissional_match")
+
+        modality = patient_client.post(
+            f"/api/triagem/conversas/{conversation_id}/mensagens",
+            json={"mensagem": "pular"},
+            headers=headers,
+        )
         saved = modality.get_json()
         self.assertEqual(saved["estado"], "pending_matchmaking")
         self.assertEqual(
@@ -2208,7 +2427,7 @@ class BackendTests(unittest.TestCase):
             headers=headers,
         )
         self.assertEqual(fetched.status_code, 200)
-        self.assertEqual(len(fetched.get_json()["mensagens"]), 16)
+        self.assertEqual(len(fetched.get_json()["mensagens"]), 20)
         self.assertEqual(
             patient_client.get(
                 "/api/triagem/conversas",
@@ -3144,6 +3363,7 @@ class CallMedAIProviderTests(unittest.TestCase):
             "circumstances": None,
             "next_field": "duracao",
             "uncertain": False,
+            "preference_updates": [],
         }
         payload.update(overrides)
         return payload
@@ -3234,6 +3454,65 @@ class CallMedAIProviderTests(unittest.TestCase):
         incomplete.pop("uncertain")
         with self.assertRaises(AIProviderError):
             validate_interpretation(incomplete)
+
+    def test_preference_schema_keeps_only_explicit_supported_search_criteria(self):
+        payload = self.valid_interpretation(
+            preference_updates=[
+                {
+                    "field": "modalidade",
+                    "value": "online",
+                    "evidence": "online",
+                    "mandatory": False,
+                    "explicit": True,
+                },
+                {
+                    "field": "periodo",
+                    "value": "madrugada",
+                    "evidence": "madrugada",
+                    "mandatory": False,
+                    "explicit": True,
+                },
+                {
+                    "field": "localizacao",
+                    "value": "-8.1,-34.9",
+                    "evidence": "-8.1,-34.9",
+                    "mandatory": False,
+                    "explicit": True,
+                },
+                {
+                    "field": "genero_profissional",
+                    "value": "feminino",
+                    "evidence": "médica",
+                    "mandatory": True,
+                    "explicit": False,
+                },
+            ]
+        )
+
+        result = validate_interpretation(payload)
+
+        self.assertEqual(
+            result["preference_updates"],
+            [
+                {
+                    "field": "modalidade",
+                    "value": "online",
+                    "evidence": "online",
+                    "mandatory": False,
+                    "explicit": True,
+                }
+            ],
+        )
+        malformed = self.valid_interpretation(
+            preference_updates=[{"field": "modalidade", "value": "online"}]
+        )
+        with self.assertRaises(AIProviderError):
+            validate_interpretation(malformed)
+        self.assertFalse(
+            TriageService._preference_value_supported_by_evidence(
+                "modalidade", "online", "nao quero atendimento online"
+            )
+        )
 
     def test_provider_retries_transient_server_errors_and_surfaces_rate_limit(self):
         result = self.valid_interpretation()
@@ -3449,6 +3728,60 @@ class CallMedAIProviderTests(unittest.TestCase):
                 and "Recebi sua mensagem" in item["conteudo"]
                 for item in recent_history
             )
+        )
+
+    def test_provider_retry_reuses_message_id_after_temporary_failure(self):
+        class IntermittentProvider:
+            name = "synthetic-test"
+            model = "fixture"
+
+            def __init__(self):
+                self.calls = 0
+
+            def interpret(self, _message, _context=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise AIProviderError("Serviço indisponível para teste.")
+                return CallMedAIProviderTests.valid_interpretation()
+
+        repository = InMemoryRepository()
+        provider = IntermittentProvider()
+        service = TriageService(repository, ai_provider=provider)
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+        client_message_id = str(uuid4())
+
+        with self.assertRaises(ServiceError) as raised:
+            service.send_message(
+                conversation["id"],
+                "dor no joelho",
+                actor,
+                client_message_id,
+            )
+        self.assertEqual(raised.exception.status_code, 503)
+        after_failure = repository.get_by_id("triagens", conversation["id"])
+        self.assertFalse(
+            any(
+                message.get("client_message_id") == client_message_id
+                for message in after_failure["mensagens"]
+            )
+        )
+
+        retried = service.send_message(
+            conversation["id"],
+            "dor no joelho",
+            actor,
+            client_message_id,
+        )
+
+        self.assertEqual(provider.calls, 2)
+        self.assertEqual(retried["estado"], "safety_review")
+        self.assertEqual(
+            sum(
+                message.get("client_message_id") == client_message_id
+                for message in retried["mensagens"]
+            ),
+            1,
         )
 
     def test_provider_maps_authentication_and_model_errors_without_leaking_body(self):

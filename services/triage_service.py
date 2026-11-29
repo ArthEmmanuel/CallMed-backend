@@ -1,6 +1,7 @@
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 import re
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from repositories.data_repository import DataRepository
 from services.authorization import is_admin, user_role
@@ -26,6 +27,13 @@ from services.triage_rules import (
 
 MAX_MESSAGE_LENGTH = 2000
 MAX_CONVERSATION_MESSAGES = 100
+MATCHMAKING_PREFERENCE_QUESTIONS = {
+    "data_desejada",
+    "periodo",
+    "modalidade",
+    "localizacao_match",
+    "genero_profissional_match",
+}
 UNKNOWN_ANSWERS = {"nao sei", "não sei", "prefiro nao dizer", "prefiro não dizer"}
 YES_ANSWERS = {"sim", "s", "yes", "tenho", "estou"}
 NO_ANSWERS = {"nao", "não", "n", "nenhum", "nenhuma"}
@@ -152,9 +160,11 @@ class TriageService:
                 "O sistema não acrescenta seu nome ou ID cadastrado e tenta remover "
                 "CPF, telefone e e-mail detectáveis, mas o texto que você escrever "
                 "ainda pode conter informações que identifiquem você. A conversa "
-                "também fica salva no CallMed. Você pode recusar e seguir somente "
-                "com regras locais. Isso não é atendimento médico. Autoriza esse "
-                "envio? Responda sim ou não.",
+                "também fica salva no CallMed. Na OpenAI, store=false reduz o "
+                "armazenamento do estado da resposta, mas os logs de segurança "
+                "podem ter retenção de até 30 dias conforme a configuração da conta. "
+                "Você pode recusar e seguir somente com regras locais. Isso não é "
+                "atendimento médico. Autoriza esse envio? Responda sim ou não.",
                 state="consent_review",
             )
         else:
@@ -352,6 +362,20 @@ class TriageService:
             conversation["mensagens"][-1]["interpretacao_provavel"] = normalized_text
             conversation["mensagens"][-1]["normalizacao_confirmada_pelo_paciente"] = False
         awaiting = conversation.get("aguardando")
+        preexisting_preference_fields = set(
+            conversation.get("preferencias_metadados", {}).keys()
+        )
+        preexisting_preference_values = {
+            field
+            for field in (
+                "data_desejada",
+                "periodo",
+                "modalidade",
+                "bairro",
+                "genero_profissional",
+            )
+            if conversation.get("preferencias", {}).get(field) not in (None, "")
+        }
         alerts = detect_urgent_signals(text)
         if alerts:
             return self._set_urgent_referral(conversation, alerts)
@@ -378,11 +402,75 @@ class TriageService:
             except AIProviderError as error:
                 # Do not commit the submitted message if interpretation failed.
                 conversation["mensagens"].pop()
+                if client_message_id:
+                    conversation["processed_client_message_ids"] = [
+                        identifier
+                        for identifier in conversation.get(
+                            "processed_client_message_ids", []
+                        )
+                        if identifier != client_message_id
+                    ]
                 raise ServiceError(str(error), 503) from None
         elif awaiting in {"queixa_principal", "resumo_correcao", *QUESTIONS.keys()}:
             self._record_rule_interpretation(conversation, text)
 
-        if self._respond_to_conversational_intent(conversation, text):
+        applied_preference_updates = self._apply_ai_preference_updates(
+            conversation, interpretation, text
+        )
+        raw_preference_updates = (interpretation or {}).get(
+            "preference_updates", []
+        )
+        updated_preference_fields = {
+            "bairro" if field == "localizacao_match" else (
+                "genero_profissional" if field == "genero_profissional_match" else field
+            )
+            for field in applied_preference_updates
+        }
+        if applied_preference_updates and awaiting in MATCHMAKING_PREFERENCE_QUESTIONS:
+            self._advance_preference_flow(conversation)
+            self._attach_ai_response(
+                conversation, interpretation, user_text=text
+            )
+            return self._save(conversation)
+
+        if (
+            raw_preference_updates
+            and not applied_preference_updates
+            and (
+                awaiting in MATCHMAKING_PREFERENCE_QUESTIONS
+                or (
+                    awaiting != "confirmar_resumo"
+                    and self._is_preference_only_message(text)
+                )
+            )
+        ):
+            self._attach_ai_response(
+                conversation, interpretation, user_text=text
+            )
+            self._repeat_current_question(conversation)
+            return self._save(conversation)
+
+        if (
+            applied_preference_updates
+            and awaiting != "confirmar_resumo"
+            and self._is_preference_only_message(text)
+            and awaiting != "consentimento_ia"
+            and (
+                awaiting != "safety_screen"
+                or classify_reply(text) == "free_text"
+            )
+        ):
+            self._attach_ai_response(
+                conversation, interpretation, user_text=text
+            )
+            self._repeat_current_question(conversation)
+            return self._save(conversation)
+
+        if self._respond_to_conversational_intent(
+            conversation,
+            text,
+            allow_preference_updates=not applied_preference_updates,
+        ):
             self._attach_ai_response(
                 conversation,
                 interpretation,
@@ -449,24 +537,35 @@ class TriageService:
                 for message in conversation.get("mensagens", []):
                     if message.get("papel") == "user" and "interpretacao_provavel" in message:
                         message["normalizacao_confirmada_pelo_paciente"] = True
-                conversation["preferencias"] = {
-                    **conversation["preferencias"],
-                    "data_desejada": None,
-                    "periodo": None,
-                    "modalidade": None,
-                    "cidade": None,
-                    "bairro": None,
-                    "clinica_id": None,
-                    "genero_profissional": None,
-                    "genero_obrigatorio": False,
-                    "raio_km": None,
-                    "latitude": None,
-                    "longitude": None,
-                    "acessibilidade": None,
-                    "lingua": None,
-                    "convenio": None,
-                    "ampliar_busca": False,
-                }
+                for field, metadata in conversation.get(
+                    "preferencias_metadados", {}
+                ).items():
+                    if (
+                        field in preexisting_preference_fields
+                        and field not in updated_preference_fields
+                    ):
+                        metadata["confirmada"] = True
+                metadata_by_field = conversation.setdefault(
+                    "preferencias_metadados", {}
+                )
+                for field in preexisting_preference_values:
+                    if field in updated_preference_fields:
+                        continue
+                    metadata = metadata_by_field.setdefault(
+                        field,
+                        {
+                            "respondida": True,
+                            "origem": "mensagem_paciente",
+                            "obrigatoria": bool(
+                                field == "genero_profissional"
+                                and conversation["preferencias"].get(
+                                    "genero_obrigatorio"
+                                )
+                            ),
+                            "atualizadaEm": self._now(),
+                        },
+                    )
+                    metadata["confirmada"] = True
                 suggestions = (
                     conversation.get("especialidades_sugeridas", {})
                     .get("sugeridas_preliminarmente", [])
@@ -507,13 +606,7 @@ class TriageService:
                         conversation, interpretation, user_text=text
                     )
                     return self._save(conversation)
-                self._ask(
-                    conversation,
-                    "data_desejada",
-                    "Qual data você prefere para uma consulta? Informe uma "
-                    "data futura no formato AAAA-MM-DD ou diga “sem preferência”.",
-                    state="collecting_preferences",
-                )
+                self._advance_preference_flow(conversation)
             elif answer == "negative":
                 self._ask(
                     conversation,
@@ -558,7 +651,7 @@ class TriageService:
                 self._contextual_safety_question(text),
                 state="safety_review",
             )
-        elif awaiting in {"data_desejada", "periodo", "modalidade"}:
+        elif awaiting in MATCHMAKING_PREFERENCE_QUESTIONS:
             self._store_preference(conversation, awaiting, text)
         else:
             raise ServiceError("Estado de conversa inválido", 409)
@@ -1287,10 +1380,13 @@ class TriageService:
             "",
         )
 
-    def _respond_to_conversational_intent(self, conversation, text):
+    def _respond_to_conversational_intent(
+        self, conversation, text, allow_preference_updates=True
+    ):
         normalized = normalize_text(text)
         awaiting = conversation.get("aguardando")
         response = None
+        preference_response = False
         has_symptom_details = (
             classify_categories(text) != ["geral"] or bool(infer_fields(text))
         )
@@ -1424,12 +1520,14 @@ class TriageService:
                 "data_desejada": "Qual data futura você prefere? Pode responder “sem preferência”.",
                 "periodo": "Você prefere manhã, tarde ou noite? Também pode dizer “sem preferência”.",
                 "modalidade": "Prefere atendimento presencial, online ou sem preferência?",
+                "localizacao_match": "Em qual cidade ou bairro gostaria de procurar? Você também pode pular.",
+                "genero_profissional_match": "Tem preferência por médica, médico ou sem preferência? Você também pode pular.",
             }
             response = clarifications.get(
                 awaiting,
                 "Posso explicar melhor. Qual parte ficou confusa?",
             )
-        else:
+        elif allow_preference_updates and awaiting not in MATCHMAKING_PREFERENCE_QUESTIONS:
             preferences = conversation.setdefault("preferencias", {})
             if any(
                 phrase in normalized
@@ -1599,11 +1697,14 @@ class TriageService:
                     "Vou manter especialidade e critérios obrigatórios e ampliar "
                     "somente as preferências não obrigatórias para procurar alternativas."
                 )
+            preference_response = response is not None
 
         if response is None:
             return False
 
         self._append_message(conversation, "assistant", response)
+        if preference_response and awaiting not in MATCHMAKING_PREFERENCE_QUESTIONS:
+            self._repeat_current_question(conversation)
         return True
 
     def _resolve_patient(self, actor, patient_id):
@@ -1787,106 +1888,371 @@ class TriageService:
             unknown_fields.remove(field)
         return True
 
-    def _store_preference(self, conversation, field, text):
-        normalized = normalize_text(text)
+    @staticmethod
+    def _today_local():
+        return datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+
+    @staticmethod
+    def _is_preference_skip(text):
+        return normalize_text(text) in {
+            "sem preferencia",
+            "sem preferencia de genero",
+            "tanto faz",
+            "qualquer profissional",
+            "qualquer modalidade",
+            "qualquer horario",
+            "nao tenho preferencia",
+            "nao tenho preferencia de genero",
+            "nao sei",
+            "pular",
+            "pular essa pergunta",
+            "prefiro nao informar",
+            "nao quero informar",
+        }
+
+    def _apply_ai_preference_updates(self, conversation, interpretation, text):
+        updates = (interpretation or {}).get("preference_updates", [])
+        if not isinstance(updates, list):
+            return []
+
+        applied = []
+        normalized_message = normalize_text(text)
+        for update in updates:
+            if not isinstance(update, dict) or update.get("explicit") is not True:
+                continue
+            field = update.get("field")
+            value = update.get("value")
+            evidence = update.get("evidence")
+            if field not in {
+                "modalidade",
+                "periodo",
+                "data_desejada",
+                "localizacao",
+                "genero_profissional",
+            } or not isinstance(value, str) or not isinstance(evidence, str):
+                continue
+            normalized_evidence = normalize_text(evidence)
+            if (
+                not normalized_evidence
+                or normalized_evidence not in normalized_message
+                or not self._preference_value_supported_by_evidence(
+                    field, value, normalized_evidence, update.get("mandatory") is True
+                )
+            ):
+                continue
+            target_field = {
+                "localizacao": "localizacao_match",
+                "genero_profissional": "genero_profissional_match",
+            }.get(field, field)
+            if self._set_preference_value(
+                conversation,
+                target_field,
+                value,
+                mandatory=update.get("mandatory") is True,
+                source="interpretacao_ia",
+                confirmed=False,
+            ):
+                applied.append(target_field)
+        return applied
+
+    @staticmethod
+    def _preference_value_supported_by_evidence(
+        field, value, normalized_evidence, mandatory=False
+    ):
+        normalized_value = normalize_text(value)
+        if normalized_value in {"sem preferencia", "sem_preferencia"}:
+            return any(
+                phrase in normalized_evidence
+                for phrase in (
+                    "sem preferencia",
+                    "tanto faz",
+                    "qualquer profissional",
+                    "nao tenho preferencia",
+                    "prefiro nao informar",
+                    "pular",
+                )
+            )
+        supported_terms = {
+            "modalidade": {
+                "presencial": ("presencial",),
+                "online": ("online", "virtual", "remoto"),
+            },
+            "periodo": {
+                "manha": ("manha",),
+                "tarde": ("tarde",),
+                "noite": ("noite",),
+            },
+            "genero_profissional": {
+                "feminino": ("feminino", "mulher", "medica"),
+                "masculino": ("masculino", "homem", "medico"),
+            },
+        }
+        if field == "localizacao":
+            return bool(normalized_value) and normalized_value in normalized_evidence
+        if field == "data_desejada":
+            return bool(normalized_value) and normalized_value in normalized_evidence
+        terms = supported_terms.get(field, {}).get(normalized_value, ())
+        if not terms or not any(term in normalized_evidence for term in terms):
+            return False
+        negated_value_pattern = r"\b(?:nao|nunca|jamais|sem|nem)\b(?:\s+\w+){0,4}\s+\b(?:%s)\b" % "|".join(
+            re.escape(term) for term in terms
+        )
+        if re.search(negated_value_pattern, normalized_evidence):
+            return False
+        if mandatory:
+            return any(
+                token in normalized_evidence
+                for token in ("somente", "exclusivamente", "apenas", "so ")
+            )
+        return True
+
+    def _set_preference_value(
+        self, conversation, field, value, mandatory=False, source="resposta_direta", confirmed=True
+    ):
         preferences = conversation["preferencias"]
-        if normalized in {"sem preferencia", "tanto faz", "nao sei"}:
-            preferences[field] = None
-        elif field == "data_desejada":
-            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-                raise ServiceError(
-                    "Data inválida. Informe no formato AAAA-MM-DD ou "
-                    "“sem preferência”.",
-                    400,
-                )
-            try:
-                parsed = datetime.strptime(text, "%Y-%m-%d").date()
-            except ValueError as error:
-                raise ServiceError(
-                    "Data inválida. Informe no formato AAAA-MM-DD ou "
-                    "“sem preferência”.",
-                    400,
-                ) from error
-            if parsed < date.today():
-                raise ServiceError(
-                    "A data desejada não pode estar no passado", 400
-                )
-            preferences[field] = parsed.isoformat()
+        normalized = normalize_text(value)
+        skipped = self._is_preference_skip(value) or normalized == "sem_preferencia"
+        stored_value = None
+        preference_key = field
+
+        if field == "data_desejada":
+            if not skipped:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip()):
+                    return False
+                try:
+                    parsed = datetime.strptime(value.strip(), "%Y-%m-%d").date()
+                except ValueError:
+                    return False
+                if parsed < self._today_local():
+                    return False
+                stored_value = parsed.isoformat()
         elif field == "periodo":
             periods = {
                 "manha": "manha",
                 "de manha": "manha",
+                "pela manha": "manha",
                 "tarde": "tarde",
                 "a tarde": "tarde",
+                "pela tarde": "tarde",
                 "noite": "noite",
                 "a noite": "noite",
+                "pela noite": "noite",
             }
-            if normalized not in periods:
-                raise ServiceError(
-                    "Período inválido. Escolha manhã, tarde, noite ou "
-                    "“sem preferência”.",
-                    400,
-                )
-            preferences[field] = periods[normalized]
-        else:
+            if not skipped:
+                stored_value = periods.get(normalized)
+                if stored_value is None:
+                    return False
+        elif field == "modalidade":
             modalities = {
                 "presencial": "presencial",
                 "online": "online",
                 "virtual": "online",
+                "remoto": "online",
             }
-            if normalized not in modalities:
+            if not skipped:
+                stored_value = modalities.get(normalized)
+                if stored_value is None:
+                    return False
+        elif field == "localizacao_match":
+            preference_key = "bairro"
+            if not skipped:
+                stored_value = value.strip()
+                if (
+                    len(stored_value) > 100
+                    or re.fullmatch(
+                        r"-?\d{1,3}(?:\.\d+)?\s*[,;/]\s*-?\d{1,3}(?:\.\d+)?",
+                        stored_value,
+                    )
+                    or normalized in {"perto de casa", "perto de mim", "mais perto"}
+                ):
+                    return False
+        elif field == "genero_profissional_match":
+            preference_key = "genero_profissional"
+            genders = {
+                "feminino": "feminino",
+                "mulher": "feminino",
+                "medica": "feminino",
+                "masculino": "masculino",
+                "homem": "masculino",
+                "medico": "masculino",
+            }
+            if not skipped:
+                stored_value = genders.get(normalized)
+                if stored_value is None:
+                    return False
+        else:
+            return False
+
+        preferences[preference_key] = stored_value
+        if field == "genero_profissional_match":
+            preferences["genero_obrigatorio"] = bool(
+                stored_value is not None and mandatory
+            )
+        conversation.setdefault("preferencias_metadados", {})[preference_key] = {
+            "respondida": True,
+            "origem": source,
+            "confirmada": bool(confirmed),
+            "obrigatoria": bool(
+                field == "genero_profissional_match"
+                and stored_value is not None
+                and mandatory
+            ),
+            "atualizadaEm": self._now(),
+        }
+        return True
+
+    def _advance_preference_flow(self, conversation):
+        preferences = conversation["preferencias"]
+        metadata = conversation.get("preferencias_metadados", {})
+        prompts = (
+            (
+                "data_desejada",
+                "Qual data futura você prefere para a consulta? Informe AAAA-MM-DD "
+                "ou diga “sem preferência”.",
+                preferences.get("data_desejada"),
+            ),
+            (
+                "periodo",
+                "Qual período funciona melhor: manhã, tarde ou noite? Você também pode pular.",
+                preferences.get("periodo"),
+            ),
+            (
+                "modalidade",
+                "Prefere atendimento presencial, online ou sem preferência?",
+                preferences.get("modalidade"),
+            ),
+            (
+                "localizacao_match",
+                "Em qual cidade ou bairro gostaria de procurar? Se preferir, pode pular.",
+                preferences.get("bairro") or preferences.get("cidade"),
+            ),
+            (
+                "genero_profissional_match",
+                "Tem preferência por médica, médico ou sem preferência? Você pode pular essa pergunta.",
+                preferences.get("genero_profissional"),
+            ),
+        )
+        for field, question, value in prompts:
+            metadata_key = "bairro" if field == "localizacao_match" else (
+                "genero_profissional" if field == "genero_profissional_match" else field
+            )
+            if value not in (None, "") or metadata.get(metadata_key, {}).get("respondida"):
+                continue
+            self._ask(
+                conversation,
+                field,
+                question,
+                state="collecting_preferences",
+            )
+            return
+        self._finalize_matchmaking(conversation)
+
+    def _finalize_matchmaking(self, conversation):
+        preferences = conversation["preferencias"]
+        conversation["estado"] = "pending_matchmaking"
+        conversation["status"] = "pending_matchmaking"
+        conversation["aguardando"] = None
+        conversation["matchmaking"] = {
+            "estado": "pending_matchmaking",
+            "agendamento_confirmado": False,
+            "verificacao_disponibilidade_realizada": False,
+            "entrada": {
+                "triagemId": conversation["id"],
+                "pacienteId": conversation["pacienteId"],
+                "queixa_principal": conversation["dados"].get("queixa_principal"),
+                "sintomas": conversation["dados"],
+                "especialidades": conversation.get("especialidades_sugeridas", {}),
+                "preferencias": preferences,
+            },
+        }
+        self._append_message(
+            conversation,
+            "assistant",
+            "Obrigado. Registrei suas preferências e preparei os dados para "
+            "uma etapa futura de busca de profissionais. Ainda não consultei "
+            "disponibilidade e nenhum agendamento foi feito ou confirmado. A "
+            "sugestão de especialidade é preliminar e não constitui diagnóstico.",
+        )
+
+    def _store_preference(self, conversation, field, text):
+        normalized = normalize_text(text)
+        mapped_field = field
+        value = text
+        mandatory = False
+
+        if self._is_preference_skip(text):
+            value = "sem_preferencia"
+        elif field == "genero_profissional_match":
+            if any(item in normalized for item in ("medica", "mulher", "feminino")):
+                value = "feminino"
+            elif any(item in normalized for item in ("medico", "homem", "masculino")):
+                value = "masculino"
+            else:
                 raise ServiceError(
-                    "Modalidade inválida. Escolha presencial, online ou "
-                    "“sem preferência”.",
+                    "Informe se prefere médica, médico, sem preferência ou pule a pergunta.",
                     400,
                 )
-            preferences[field] = modalities[normalized]
-
-        if field == "data_desejada":
-            self._ask(
-                conversation,
-                "periodo",
-                "Qual período você prefere: manhã, tarde, noite ou “sem preferência”?",
-                state="collecting_preferences",
+            mandatory = any(
+                token in normalized
+                for token in ("somente", "exclusivamente", "so ", "apenas")
             )
+        elif field == "localizacao_match":
+            mapped_field = field
         elif field == "periodo":
-            self._ask(
-                conversation,
-                "modalidade",
-                "Você prefere atendimento presencial, online (se disponível) "
-                "ou não tem preferência?",
-                state="collecting_preferences",
-            )
-        else:
-            conversation["estado"] = "pending_matchmaking"
-            conversation["status"] = "pending_matchmaking"
-            conversation["aguardando"] = None
-            conversation["matchmaking"] = {
-                "estado": "pending_matchmaking",
-                "agendamento_confirmado": False,
-                "verificacao_disponibilidade_realizada": False,
-                "entrada": {
-                    "triagemId": conversation["id"],
-                    "pacienteId": conversation["pacienteId"],
-                    "queixa_principal": conversation["dados"].get(
-                        "queixa_principal"
-                    ),
-                    "sintomas": conversation["dados"],
-                    "especialidades": conversation.get(
-                        "especialidades_sugeridas", {}
-                    ),
-                    "preferencias": preferences,
-                },
-            }
-            self._append_message(
-                conversation,
-                "assistant",
-                "Obrigado. Registrei suas preferências e preparei os dados "
-                "para uma etapa futura de busca de profissionais. Ainda não "
-                "consultei disponibilidade e nenhum agendamento foi feito ou "
-                "confirmado. A sugestão de especialidade é preliminar e não "
-                "constitui diagnóstico.",
-            )
+            value = {
+                "de manha": "manha",
+                "pela manha": "manha",
+                "a tarde": "tarde",
+                "pela tarde": "tarde",
+                "a noite": "noite",
+                "pela noite": "noite",
+            }.get(normalized, normalized)
+        elif field == "modalidade":
+            value = {"virtual": "online", "remoto": "online"}.get(normalized, normalized)
+
+        if not self._set_preference_value(
+            conversation,
+            mapped_field,
+            value,
+            mandatory=mandatory,
+            source="resposta_direta",
+            confirmed=True,
+        ):
+            if field == "data_desejada":
+                message = (
+                    "Data inválida ou passada. Informe uma data futura em "
+                    "AAAA-MM-DD ou diga “sem preferência”."
+                )
+            elif field == "periodo":
+                message = "Período inválido. Escolha manhã, tarde, noite ou pule a pergunta."
+            elif field == "modalidade":
+                message = "Modalidade inválida. Escolha presencial, online ou sem preferência."
+            elif field == "localizacao_match":
+                message = "Não consegui validar esse local. Informe uma cidade ou bairro, sem coordenadas, ou pule a pergunta."
+            else:
+                message = "Preferência profissional inválida. Escolha médica, médico, sem preferência ou pule a pergunta."
+            raise ServiceError(message, 400)
+
+        self._advance_preference_flow(conversation)
+
+    @staticmethod
+    def _is_preference_only_message(text):
+        return classify_categories(text) == ["geral"] and not infer_fields(text)
+
+    def _repeat_current_question(self, conversation):
+        field = conversation.get("aguardando")
+        last_question = (
+            conversation.get("contexto_conversacional", {}).get("ultima_pergunta")
+            or {}
+        )
+        if not field or not last_question.get("texto"):
+            return
+        self._ask(
+            conversation,
+            field,
+            last_question["texto"],
+            state=conversation.get("estado"),
+        )
 
     def _extract_unsolicited_fields(self, data, text):
         inferred = infer_fields(text)
@@ -1928,6 +2294,36 @@ class TriageService:
             )
         elif data.get("relatou_sem_sintomas_associados"):
             parts.append("Outros sintomas: nenhum relatado.")
+
+        preferences = conversation.get("preferencias", {})
+        preference_labels = (
+            ("Data desejada", "data_desejada"),
+            ("Período", "periodo"),
+            ("Modalidade", "modalidade"),
+            ("Cidade ou bairro para busca", "bairro"),
+        )
+        preference_summary = [
+            f"{label}: {self._display(preferences[key])}."
+            for label, key in preference_labels
+            if preferences.get(key) not in (None, "", [])
+        ]
+        if preferences.get("genero_profissional"):
+            gender_label = (
+                "médica"
+                if preferences["genero_profissional"] == "feminino"
+                else "médico"
+            )
+            mandatory_label = (
+                " (obrigatório)" if preferences.get("genero_obrigatorio") else " (preferência)"
+            )
+            preference_summary.append(
+                f"Profissional: {gender_label}{mandatory_label}."
+            )
+        if preference_summary:
+            parts.append(
+                "Preferências de busca informadas (revise também na tela de resultados): "
+                + " ".join(preference_summary)
+            )
 
         if data.get("verificacao_seguranca") not in (
             None,
@@ -2063,6 +2459,26 @@ class TriageService:
             "associados": (
                 "O que mais você percebeu além da queixa principal?",
                 "Tem outro sintoma junto? Pode me contar qual.",
+            ),
+            "data_desejada": (
+                "Qual data futura funciona melhor? Pode informar AAAA-MM-DD ou deixar sem preferência.",
+                "Quer escolher uma data futura em AAAA-MM-DD ou prefere não definir uma?",
+            ),
+            "periodo": (
+                "Qual período funciona melhor para você: manhã, tarde ou noite?",
+                "Prefere algum período do dia ou deixa sem preferência?",
+            ),
+            "modalidade": (
+                "Prefere uma consulta presencial ou online? Também pode deixar sem preferência.",
+                "Qual modalidade seria melhor para você: presencial, online ou qualquer uma?",
+            ),
+            "localizacao_match": (
+                "Qual cidade ou bairro de atendimento devemos usar na busca?",
+                "Pode informar um bairro ou cidade, ou dizer que prefere pular essa parte.",
+            ),
+            "genero_profissional_match": (
+                "Você prefere médica, médico, ou não tem preferência?",
+                "Há alguma preferência quanto a médica ou médico? Você também pode pular.",
             ),
         }
         choices = alternatives.get(field)
