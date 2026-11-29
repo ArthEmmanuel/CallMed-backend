@@ -37,7 +37,8 @@ def create_app(config_overrides=None, repository=None):
     app.config["SECRET_KEY"] = app.config.get("SECRET_KEY")
     if not app.config["SECRET_KEY"]:
         raise RuntimeError(
-            "SECRET_KEY não definida. Configure uma chave forte no .env do backend."
+            "SECRET_KEY não definida. Configure SECRET_KEY, MONGO_URI, DB_NAME e "
+            "CORS_ORIGINS no ambiente do host (Railway) sem publicar os valores."
         )
 
     CORS(

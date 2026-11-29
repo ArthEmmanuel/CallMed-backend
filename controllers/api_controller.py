@@ -28,7 +28,7 @@ class ApiController:
 
     @staticmethod
     def health():
-        return jsonify({"status": "ok", "message": "AgendaMed API funcionando"})
+        return jsonify({"status": "ok", "message": "CallMed API funcionando"})
 
     @staticmethod
     def healthz():

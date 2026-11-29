@@ -301,6 +301,7 @@ class BackendTests(unittest.TestCase):
     def test_health(self):
         resp = self.client.get('/api/health')
         self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()['message'], 'CallMed API funcionando')
         self.assertIn('status', resp.get_json())
 
     def test_cors_allows_local_react_frontend(self):
