@@ -3457,6 +3457,37 @@ class BackendTests(unittest.TestCase):
             "dark",
         )
 
+    def test_accessibility_preferences_reuse_legacy_user_setting(self):
+        self.repository.insert(
+            "configuracoes_usuario",
+            {
+                "id": 101,
+                "usuarioId": 3,
+                "chave": "callmed.matchmaking.favoritos",
+            },
+        )
+        patient_client = self.app.test_client()
+        login = patient_client.post(
+            "/api/login",
+            json={"email": "sabrina@AgendaMed.com", "senha": "123456"},
+        )
+        headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+
+        saved = patient_client.put(
+            "/api/preferencias/acessibilidade",
+            json={"preferences": {"theme": "dark"}},
+            headers=headers,
+        )
+        self.assertEqual(saved.status_code, 200)
+        records = [
+            record
+            for record in self.repository.get_all("configuracoes_usuario")
+            if str(record.get("usuarioId")) == "3"
+        ]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["tipo"], "acessibilidade")
+        self.assertEqual(records[0]["preferences"]["theme"], "dark")
+
 
 class MongoRepositoryTests(unittest.TestCase):
     def setUp(self):

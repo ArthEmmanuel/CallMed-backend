@@ -325,8 +325,8 @@ class DirectoryService:
         if record is None:
             return {"preferences": None, "updatedAt": None}
         return {
-            "preferences": record["preferences"],
-            "updatedAt": record["updatedAt"],
+            "preferences": record.get("preferences"),
+            "updatedAt": record.get("updatedAt"),
         }
 
     def save_accessibility_preferences(self, payload, actor):
@@ -341,7 +341,7 @@ class DirectoryService:
 
         record = self._find_accessibility_preferences(actor)
         preferences = dict(
-            record["preferences"] if record else ACCESSIBILITY_DEFAULTS
+            record.get("preferences") or ACCESSIBILITY_DEFAULTS if record else ACCESSIBILITY_DEFAULTS
         )
         for key, value in values.items():
             if key in ACCESSIBILITY_OPTIONS:
@@ -373,17 +373,24 @@ class DirectoryService:
                 record.update({"preferences": preferences, "updatedAt": now})
                 self.repository.replace("configuracoes_usuario", record)
         else:
-            record.update({"preferences": preferences, "updatedAt": now})
+            record.update(
+                {
+                    "tipo": "acessibilidade",
+                    "preferences": preferences,
+                    "updatedAt": now,
+                }
+            )
             self.repository.replace("configuracoes_usuario", record)
         return {"preferences": preferences, "updatedAt": now}
 
     def _find_accessibility_preferences(self, actor):
+        # A collection tem indice unico por usuario. Registros legados podem nao
+        # ter o campo "tipo"; reaproveita-los evita DuplicateKeyError no insert.
         return next(
             (
                 record
                 for record in self.repository.get_all("configuracoes_usuario")
-                if record.get("tipo") == "acessibilidade"
-                and self._setting_owner_id(record) == str(actor.get("id"))
+                if self._setting_owner_id(record) == str(actor.get("id"))
             ),
             None,
         )
