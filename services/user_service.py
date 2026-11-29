@@ -251,6 +251,11 @@ class UserService:
                 profile["medicoId"] = doctor.get("id")
                 profile["statusProfissional"] = doctor.get("status")
                 profile["especialidade"] = doctor.get("especialidade")
+                profile["crm"] = doctor.get("crm")
+                profile["crmValidado"] = bool(
+                    doctor.get("crmValidado") is True
+                    or str(doctor.get("validacaoCrm", "")).strip().casefold() == "validado"
+                )
         return profile
 
     def get_current_profile(self, actor):
@@ -283,6 +288,7 @@ class UserService:
         user.update(self._validate_user_updates(user, updates))
         self.repository.replace("usuarios", user)
         self._sync_patient_profile(user, updates)
+        self._sync_doctor_profile(user, updates)
         patient = self._find_patient_profile(user)
         if patient and patient_fields:
             patient.update(patient_fields)
@@ -291,7 +297,7 @@ class UserService:
             if "data_nascimento" in patient_fields:
                 patient["dataNascimento"] = patient_fields["data_nascimento"]
             self.repository.replace("pacientes", patient)
-        return merge_profile(user, patient)
+        return self.get_profile(user["id"], actor)
 
     def _validate_user_updates(self, user, updates):
         if "nome" in updates:
@@ -323,6 +329,20 @@ class UserService:
                 patient[key] = updates[key]
         self.repository.replace("pacientes", patient)
 
+    def _sync_doctor_profile(self, user, updates):
+        if user_role(user) != "medico":
+            return
+        doctor = self._find_doctor_profile(user)
+        if doctor is None:
+            return
+        changed = False
+        for key in ("nome", "email", "telefone"):
+            if key in updates:
+                doctor[key] = updates[key]
+                changed = True
+        if changed:
+            self.repository.replace("medicos", doctor)
+
     def _find_patient_profile(self, user):
         if user_role(user) != "paciente":
             return None
@@ -332,9 +352,18 @@ class UserService:
         if patient is not None and self._profile_belongs_to_user(patient, user):
             return patient
 
-        email = str(user.get("email") or "").strip()
+        email = str(user.get("email") or "").strip().casefold()
         if email:
             patient = self.repository.find_by_field("pacientes", "email", email)
+            if patient is None:
+                patient = next(
+                    (
+                        item
+                        for item in self.repository.get_all("pacientes")
+                        if str(item.get("email") or "").strip().casefold() == email
+                    ),
+                    None,
+                )
             if patient is not None and self._profile_belongs_to_user(patient, user):
                 return patient
 
@@ -347,9 +376,18 @@ class UserService:
         if doctor is not None and self._profile_belongs_to_user(doctor, user):
             return doctor
 
-        email = str(user.get("email") or "").strip()
+        email = str(user.get("email") or "").strip().casefold()
         if email:
             doctor = self.repository.find_by_field("medicos", "email", email)
+            if doctor is None:
+                doctor = next(
+                    (
+                        item
+                        for item in self.repository.get_all("medicos")
+                        if str(item.get("email") or "").strip().casefold() == email
+                    ),
+                    None,
+                )
             if doctor is not None and self._profile_belongs_to_user(doctor, user):
                 return doctor
 

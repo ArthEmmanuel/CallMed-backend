@@ -18,6 +18,18 @@ def create_directory_blueprint(controller):
         methods=["GET", "PUT", "DELETE"],
     )
     blueprint.add_url_rule(
+        "/api/profissional/perfil",
+        "professional_profile",
+        token_required(controller.professional_profile),
+        methods=["GET", "PUT"],
+    )
+    blueprint.add_url_rule(
+        "/api/profissional/perfil/solicitacao-validacao",
+        "professional_validation_request",
+        token_required(controller.professional_validation_request),
+        methods=["POST"],
+    )
+    blueprint.add_url_rule(
         "/api/pacientes",
         "patients_collection",
         token_required(controller.patients_collection),

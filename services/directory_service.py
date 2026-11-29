@@ -1,6 +1,6 @@
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import date as calendar_date, datetime, timezone
 from typing import Any
 
 from pymongo.errors import DuplicateKeyError
@@ -145,7 +145,14 @@ class DirectoryService:
         record = self.get_record(
             collection, record_id, label, actor, read=False
         )
+        previous_agenda = record.get("agenda")
         self._apply_updates(collection, record, payload, actor)
+        if (
+            collection == "medicos"
+            and "agenda" in payload
+            and previous_agenda != record.get("agenda")
+        ):
+            self._validate_agenda_preserves_appointments(record)
         self.repository.replace(collection, record)
         return record
 
@@ -381,6 +388,127 @@ class DirectoryService:
             None,
         )
 
+    def get_professional_profile(self, actor: dict[str, Any]):
+        if actor is None:
+            raise ServiceError("Autenticação necessária", 401)
+        if user_role(actor) != "medico":
+            raise ServiceError("Perfil disponível somente para profissionais", 403)
+        doctor = self._find_actor_doctor(actor)
+        return self._enrich_professional_profile(doctor)
+
+    def update_professional_profile(self, payload: dict[str, Any], actor: dict[str, Any]):
+        if actor is None:
+            raise ServiceError("Autenticação necessária", 401)
+        if user_role(actor) != "medico":
+            raise ServiceError("Perfil disponível somente para profissionais", 403)
+        if not isinstance(payload, dict) or not payload:
+            raise ServiceError("Informe os dados que deseja atualizar", 400)
+        doctor = self._find_actor_doctor(actor)
+        previous_email = doctor.get("email")
+        if "email" in payload and isinstance(payload["email"], str):
+            candidate_email = payload["email"].strip().casefold()
+            if candidate_email != str(previous_email or "").strip().casefold():
+                existing_user = self.repository.find_by_field("usuarios", "email", candidate_email)
+                if existing_user and str(existing_user.get("id")) != str(actor.get("id")):
+                    raise ServiceError("E-mail já cadastrado", 409)
+        updated = self.update_record(
+            "medicos",
+            doctor["id"],
+            payload,
+            "Médico",
+            actor,
+        )
+        user = self.repository.get_by_id("usuarios", actor.get("id"))
+        if user is not None:
+            user_changed = False
+            for field in ("nome", "email", "telefone"):
+                if field in payload and updated.get(field) is not None:
+                    user[field] = updated[field]
+                    user_changed = True
+            if user_changed:
+                self.repository.replace("usuarios", user)
+        return self._enrich_professional_profile(updated)
+
+    def request_professional_validation(self, payload: dict[str, Any], actor: dict[str, Any]):
+        if actor is None:
+            raise ServiceError("Autenticação necessária", 401)
+        if user_role(actor) != "medico":
+            raise ServiceError("Solicitação disponível somente para profissionais", 403)
+        if not isinstance(payload, dict) or not payload:
+            raise ServiceError("Informe os dados que deseja enviar para validação", 400)
+        doctor = self._find_actor_doctor(actor)
+        requested_crm = payload.get("crm")
+        requested_specialty = payload.get("especialidade")
+        justificativa = payload.get("justificativa", payload.get("observacoes", ""))
+        if requested_crm is None and requested_specialty is None:
+            raise ServiceError(
+                "Informe o CRM ou especialidade para solicitar validação", 400
+            )
+        if requested_crm is not None and (not isinstance(requested_crm, str) or not requested_crm.strip()):
+            raise ServiceError("CRM inválido", 400)
+        if requested_specialty is not None:
+            if not isinstance(requested_specialty, str) or not requested_specialty.strip():
+                raise ServiceError("Especialidade inválida", 400)
+            self._validate_specialties({"especialidade": requested_specialty.strip()})
+        if not isinstance(justificativa, str):
+            raise ServiceError("Justificativa inválida", 400)
+
+        pending = doctor.get("alteracoesPendentes")
+        if not isinstance(pending, list):
+            pending = []
+        request_entry = {
+            "id": self._next_numeric_id(pending),
+            "crm": requested_crm.strip() if isinstance(requested_crm, str) else None,
+            "especialidade": requested_specialty.strip() if isinstance(requested_specialty, str) else None,
+            "justificativa": justificativa.strip()[:500],
+            "status": "pendente_validacao",
+            "solicitadoEm": datetime.now(timezone.utc).isoformat(),
+        }
+        pending.append(request_entry)
+        doctor["alteracoesPendentes"] = pending
+        self.repository.replace("medicos", doctor)
+        return {
+            "mensagem": "Solicitação enviada para validação administrativa",
+            "solicitacao": request_entry,
+            "perfil": self._enrich_professional_profile(doctor),
+        }
+
+    def _find_actor_doctor(self, actor: dict[str, Any]):
+        doctor = next(
+            (
+                item for item in self.repository.get_all("medicos")
+                if owns_profile(item, actor)
+            ),
+            None,
+        )
+        if doctor is None:
+            raise ServiceError("Perfil profissional não encontrado", 404)
+        return doctor
+
+    def _enrich_professional_profile(self, doctor: dict[str, Any]):
+        profile = dict(doctor)
+        clinics = [
+            item for item in self.repository.get_all("clinicas")
+            if str(item.get("status", "ativo")).strip().casefold() == "ativo"
+            and item.get("isDemo") is not True
+        ]
+        profile["clinicasDisponiveis"] = [
+            {
+                "id": clinic.get("id"),
+                "nome": clinic.get("nome") or clinic.get("name"),
+                "cidade": clinic.get("cidade"),
+                "bairro": clinic.get("bairro"),
+                "endereco": clinic.get("endereco") or clinic.get("localizacao"),
+            }
+            for clinic in clinics
+            if clinic.get("id") is not None and (clinic.get("nome") or clinic.get("name"))
+        ]
+        profile["crmValidado"] = bool(
+            profile.get("crmValidado") is True
+            or str(profile.get("validacaoCrm", "")).strip().casefold() == "validado"
+        )
+        return profile
+
     def get_doctor_for_availability(self, doctor_id, actor):
         doctor = self.get_record(
             "medicos",
@@ -442,7 +570,7 @@ class DirectoryService:
 
     def _apply_updates(self, collection, record, payload, actor):
         immutable_fields = {
-            "id", "_id", "usuarioId", "senha", "tipo", "tipoClinica",
+            "id", "_id", "usuarioId", "senha", "tipo", "tipoClinica", "papel",
         }
         admin_review_fields = {"crmValidado", "validacaoCrm"}
         if collection == "medicos":
@@ -450,6 +578,7 @@ class DirectoryService:
                 {
                     "status", "crm", "especialidade", "especialidades",
                     "especialidadeIds", "isDemo", "demo", "origem",
+                    "alteracoesPendentes",
                 }
             )
         if not is_admin(actor) and (
@@ -469,6 +598,8 @@ class DirectoryService:
             if key not in immutable_fields
             and (is_admin(actor) or key not in admin_review_fields)
         }
+        if collection == "medicos":
+            self._normalize_doctor_updates(updates)
         record.update(updates)
         if collection == "medicos" and any(
             key in payload
@@ -482,7 +613,131 @@ class DirectoryService:
             for key in ("clinicaId", "clinicaIds", "clinicasIds")
         ):
             self._validate_clinics(record)
+            self._sync_doctor_clinic_names(record)
         self._validate_profile(collection, record, creating=False)
+
+    @staticmethod
+    def _normalize_doctor_updates(updates: dict[str, Any]):
+        if "idiomas" in updates:
+            raw_langs = updates["idiomas"]
+            if isinstance(raw_langs, str):
+                updates["idiomas"] = [
+                    item.strip() for item in raw_langs.split(",") if item.strip()
+                ]
+            elif isinstance(raw_langs, list):
+                if not all(isinstance(item, str) for item in raw_langs):
+                    raise ServiceError("Idiomas deve ser uma lista de textos", 400)
+                updates["idiomas"] = [item.strip() for item in raw_langs if item.strip()]
+            else:
+                raise ServiceError("Formato inválido para idiomas", 400)
+
+        if "modalidades" in updates or "modalidade" in updates:
+            raw_mod = updates.get("modalidades", updates.get("modalidade"))
+            values = raw_mod if isinstance(raw_mod, list) else [raw_mod] if raw_mod else []
+            normalized_mods = []
+            for item in values:
+                if not isinstance(item, str):
+                    raise ServiceError("Modalidade inválida", 400)
+                clean = item.strip().casefold()
+                if not clean:
+                    continue
+                if clean not in {"presencial", "online"}:
+                    raise ServiceError("Modalidade deve ser presencial ou online", 400)
+                if clean not in normalized_mods:
+                    normalized_mods.append(clean)
+            updates["modalidades"] = normalized_mods
+            updates["modalidade"] = normalized_mods if len(normalized_mods) > 1 else (normalized_mods[0] if normalized_mods else "")
+
+        if "fotoUrl" in updates or "foto" in updates:
+            photo = updates.get("fotoUrl", updates.get("foto"))
+            if photo is None:
+                photo = ""
+            if not isinstance(photo, str):
+                raise ServiceError("URL da foto inválida", 400)
+            photo = photo.strip()
+            if photo:
+                if len(photo) > 700_000:
+                    raise ServiceError("A foto excede o tamanho máximo permitido", 400)
+                lowered = photo.casefold()
+                is_http = lowered.startswith(("https://", "http://", "/"))
+                is_data_img = bool(
+                    re.match(
+                        r"^data:image/(?:png|jpe?g|webp|gif);base64,[a-z0-9+/=]+$",
+                        lowered,
+                    )
+                )
+                if not (is_http or is_data_img):
+                    raise ServiceError(
+                        "Foto deve ser uma URL http(s) válida ou imagem PNG/JPEG/WebP", 400
+                    )
+            updates["fotoUrl"] = photo
+            updates["foto"] = photo
+
+        for text_field, max_len in (
+            ("biografia", 2000),
+            ("formacao", 1500),
+            ("experiencia", 1500),
+            ("cidade", 120),
+            ("bairro", 120),
+            ("localizacao", 240),
+            ("endereco", 240),
+        ):
+            if text_field in updates:
+                value = updates[text_field]
+                if value is None:
+                    updates[text_field] = ""
+                elif not isinstance(value, str):
+                    raise ServiceError(f"{text_field} inválido", 400)
+                else:
+                    updates[text_field] = value.strip()[:max_len]
+
+        if "locaisAtendimento" in updates:
+            raw_places = updates["locaisAtendimento"]
+            if isinstance(raw_places, str):
+                updates["locaisAtendimento"] = [
+                    line.strip() for line in raw_places.splitlines() if line.strip()
+                ]
+            elif isinstance(raw_places, list):
+                cleaned = []
+                for item in raw_places:
+                    if isinstance(item, str) and item.strip():
+                        cleaned.append(item.strip()[:240])
+                    elif isinstance(item, dict) and str(item.get("nome", "")).strip():
+                        cleaned.append(
+                            {
+                                "nome": str(item.get("nome", "")).strip()[:160],
+                                "endereco": str(item.get("endereco", "")).strip()[:240],
+                                "cidade": str(item.get("cidade", "")).strip()[:120],
+                            }
+                        )
+                    elif item not in (None, ""):
+                        raise ServiceError("Local de atendimento inválido", 400)
+                updates["locaisAtendimento"] = cleaned
+            else:
+                raise ServiceError("locaisAtendimento inválido", 400)
+
+    def _sync_doctor_clinic_names(self, record: dict[str, Any]):
+        ids = []
+        for field in ("clinicaId", "clinicaIds", "clinicasIds"):
+            val = record.get(field)
+            if isinstance(val, list):
+                ids.extend(val)
+            elif val is not None:
+                ids.append(val)
+        unique_ids = list(dict.fromkeys(item for item in ids if item not in (None, "")))
+        if unique_ids:
+            names = []
+            for cid in unique_ids:
+                clinic = self.repository.get_by_id("clinicas", cid)
+                if clinic:
+                    name = clinic.get("nome") or clinic.get("name")
+                    if name:
+                        names.append(name)
+            record["clinicaIds"] = unique_ids
+            if len(unique_ids) == 1:
+                record["clinicaId"] = unique_ids[0]
+            if names:
+                record["clinicaNome"] = ", ".join(names)
 
     def _validate_profile(self, collection, record, creating):
         if collection == "pacientes":
@@ -651,6 +906,138 @@ class DirectoryService:
                     )
                 ):
                     raise ServiceError("Bloqueio de agenda inválido", 400)
+
+    def _validate_agenda_preserves_appointments(self, doctor):
+        agenda = doctor.get("agenda")
+        if isinstance(agenda, list):
+            raw_entries, defaults = agenda, {}
+        elif isinstance(agenda, dict):
+            raw_entries = agenda.get("porClinica", agenda.get("agendas"))
+            defaults = {
+                key: value for key, value in agenda.items()
+                if key not in {"porClinica", "agendas"}
+            }
+            if not isinstance(raw_entries, list):
+                raw_entries = [agenda]
+        else:
+            raw_entries, defaults = [], {}
+        entries = [
+            {**defaults, **entry}
+            for entry in raw_entries
+            if isinstance(entry, dict)
+            and not entry.get("porClinica")
+            and not entry.get("agendas")
+        ]
+
+        clinic_ids = doctor.get("clinicaIds") or doctor.get("clinicasIds") or []
+        if not isinstance(clinic_ids, list):
+            clinic_ids = [clinic_ids]
+        if doctor.get("clinicaId") is not None:
+            clinic_ids.append(doctor["clinicaId"])
+        clinic_ids = list(dict.fromkeys(str(item) for item in clinic_ids if item is not None))
+        doctor_clinic = doctor.get("clinicaId")
+        if doctor_clinic is None and len(clinic_ids) == 1:
+            doctor_clinic = clinic_ids[0]
+
+        active_statuses = {
+            "pendente", "pendente_confirmacao", "agendado", "confirmado",
+            "confirmada", "reagendado", "reagendada",
+        }
+        today = calendar_date.today()
+        day_names = ("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
+        for appointment in self.repository.get_all("agendamentos"):
+            if str(appointment.get("medicoId", appointment.get("medico_id"))) != str(doctor.get("id")):
+                continue
+            status = str(appointment.get("status", "pendente_confirmacao")).strip().casefold()
+            if status not in active_statuses:
+                continue
+            try:
+                date_value = calendar_date.fromisoformat(str(appointment.get("data", ""))[:10])
+            except ValueError:
+                continue
+            if date_value < today:
+                continue
+            appointment_date = date_value.isoformat()
+            start_text = str(appointment.get("hora", appointment.get("horario", "")))
+            if not TIME_PATTERN.fullmatch(start_text):
+                continue
+            appointment_start = int(start_text[:2]) * 60 + int(start_text[3:])
+            appointment_clinic = appointment.get("clinicaId", appointment.get("clinica_id"))
+            fits = False
+            for entry in entries:
+                entry_clinic = entry.get("clinicaId", doctor_clinic)
+                if clinic_ids and entry_clinic is not None and str(entry_clinic) not in clinic_ids:
+                    continue
+                if clinic_ids and len(clinic_ids) > 1 and entry_clinic is None:
+                    continue
+                if appointment_clinic is not None and str(entry_clinic) != str(appointment_clinic):
+                    continue
+                if appointment_clinic is None and entry_clinic is not None and len(clinic_ids) > 1:
+                    continue
+                schedule = entry.get("horariosSemana") or entry.get("horariosPorDia") or entry.get("diasSemana")
+                if not isinstance(schedule, dict):
+                    continue
+                windows = schedule.get(str(date_value.isoweekday()), schedule.get(day_names[date_value.weekday()], []))
+                if not isinstance(windows, list):
+                    continue
+                duration = appointment.get("duracaoMinutos")
+                if isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0:
+                    duration = entry.get("duracaoConsultaMinutos")
+                if isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0:
+                    continue
+                appointment_end = appointment_start + duration
+                valid_windows = [
+                    window for window in windows
+                    if isinstance(window, dict)
+                    and isinstance(window.get("inicio"), str)
+                    and TIME_PATTERN.fullmatch(window["inicio"])
+                    and isinstance(window.get("fim"), str)
+                    and TIME_PATTERN.fullmatch(window["fim"])
+                ]
+                has_window = any(
+                    int(window["inicio"][:2]) * 60 + int(window["inicio"][3:]) <= appointment_start
+                    and appointment_end <= int(window["fim"][:2]) * 60 + int(window["fim"][3:])
+                    for window in valid_windows
+                )
+                step = entry.get("duracaoConsultaMinutos")
+                aligned = (
+                    isinstance(step, int)
+                    and not isinstance(step, bool)
+                    and step > 0
+                    and any(
+                        int(window["inicio"][:2]) * 60 + int(window["inicio"][3:]) <= appointment_start
+                        and (appointment_start - (int(window["inicio"][:2]) * 60 + int(window["inicio"][3:]))) % step == 0
+                        for window in valid_windows
+                    )
+                )
+                blocks = entry.get("bloqueios", [])
+                blocked = False
+                if isinstance(blocks, list):
+                    for block in blocks:
+                        if not isinstance(block, dict) or str(block.get("data", "")) != appointment_date:
+                            continue
+                        block_start, block_end = block.get("inicio"), block.get("fim")
+                        if not block_start or not block_end:
+                            blocked = True
+                            break
+                        if not TIME_PATTERN.fullmatch(str(block_start)) or not TIME_PATTERN.fullmatch(str(block_end)):
+                            blocked = True
+                            break
+                        if (
+                            int(block_start[:2]) * 60 + int(block_start[3:]) < appointment_end
+                            and int(block_end[:2]) * 60 + int(block_end[3:]) > appointment_start
+                        ):
+                            blocked = True
+                            break
+                if has_window and aligned and not blocked:
+                    fits = True
+                    break
+            if not fits:
+                raise ServiceError(
+                    "A alteração na disponibilidade conflita com consulta ativa em "
+                    f"{appointment_date} às {start_text}. Preserve esse horário ou resolva o atendimento antes.",
+                    409,
+                )
 
     def _next_numeric_id(self, records):
         ids = [

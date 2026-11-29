@@ -1147,6 +1147,152 @@ class BackendTests(unittest.TestCase):
         ]
         self.assertEqual(len(matching_notifications), 1)
 
+    def test_doctor_can_remove_only_their_own_calendar_block(self):
+        future_date = (date.today() + timedelta(days=30)).isoformat()
+        doctor_client = self.app.test_client()
+        doctor_login = doctor_client.post(
+            "/api/login",
+            json={"email": "altemar@clinica.com", "senha": "123456"},
+        )
+        headers = {"Authorization": f"Bearer {doctor_login.get_json()['token']}"}
+        created = doctor_client.post(
+            "/api/agenda/bloqueios",
+            json={"data": future_date, "inicio": "11:00", "fim": "11:30"},
+            headers=headers,
+        )
+        self.assertEqual(created.status_code, 201)
+        block_id = created.get_json()["bloqueio"]["id"]
+        removed = doctor_client.delete(
+            f"/api/agenda/bloqueios/{block_id}", headers=headers
+        )
+        self.assertEqual(removed.status_code, 200)
+        self.assertEqual(removed.get_json()["bloqueio"]["id"], block_id)
+
+        calendar = doctor_client.get(
+            f"/api/agenda/calendario?dataInicial={future_date}&dataFinal={future_date}",
+            headers=headers,
+        )
+        self.assertFalse(
+            any(str(block["id"]) == str(block_id) for block in calendar.get_json()["bloqueios"])
+        )
+
+        patient_client = self.app.test_client()
+        patient_login = patient_client.post(
+            "/api/login",
+            json={"email": "sabrina@AgendaMed.com", "senha": "123456"},
+        )
+        patient_headers = {"Authorization": f"Bearer {patient_login.get_json()['token']}"}
+        denied = patient_client.delete(
+            f"/api/agenda/bloqueios/{block_id}", headers=patient_headers
+        )
+        self.assertEqual(denied.status_code, 403)
+
+    def test_professional_patient_list_is_linked_paginated_and_minimal(self):
+        self.repository.collections["pacientes"].append(
+            {"id": 44, "nome": "Paciente de outro profissional", "email": "private@example.com", "telefone": "000"}
+        )
+        self.repository.collections["agendamentos"].append(
+            {
+                "id": 44,
+                "pacienteId": 44,
+                "medicoId": 4,
+                "data": (date.today() + timedelta(days=10)).isoformat(),
+                "hora": "09:00",
+                "status": "confirmado",
+            }
+        )
+        doctor_client = self.app.test_client()
+        login = doctor_client.post(
+            "/api/login",
+            json={"email": "altemar@clinica.com", "senha": "123456"},
+        )
+        headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+        response = doctor_client.get(
+            "/api/profissional/pacientes?pagina=1&porPagina=1&busca=Sabrina",
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertEqual(body["paginacao"]["total"], 1)
+        self.assertEqual(body["pacientes"][0]["nome"], "Sabrina")
+        self.assertEqual(body["pacientes"][0]["vinculo"], "atendimento")
+        self.assertNotIn("email", body["pacientes"][0])
+        self.assertNotIn("telefone", body["pacientes"][0])
+        self.assertNotIn("data_nascimento", body["pacientes"][0])
+
+        invalid_limit = doctor_client.get(
+            "/api/profissional/pacientes?porPagina=51", headers=headers
+        )
+        self.assertEqual(invalid_limit.status_code, 400)
+        patient_client = self.app.test_client()
+        patient_login = patient_client.post(
+            "/api/login",
+            json={"email": "sabrina@AgendaMed.com", "senha": "123456"},
+        )
+        denied = patient_client.get(
+            "/api/profissional/pacientes",
+            headers={"Authorization": f"Bearer {patient_login.get_json()['token']}"},
+        )
+        self.assertEqual(denied.status_code, 403)
+
+    def test_doctor_can_refuse_request_and_patient_is_notified(self):
+        future_date = (date.today() + timedelta(days=30)).isoformat()
+        created_response = self.client.post(
+            "/api/agendamentos",
+            json={
+                "pacienteId": 3,
+                "medicoId": 2,
+                "data": future_date,
+                "hora": "08:00",
+            },
+        )
+        self.assertEqual(created_response.status_code, 201)
+        created = created_response.get_json()
+        doctor_client = self.app.test_client()
+        login = doctor_client.post(
+            "/api/login",
+            json={"email": "altemar@clinica.com", "senha": "123456"},
+        )
+        response = doctor_client.put(
+            f"/api/agendamentos/{created['id']}",
+            json={"status": "recusado"},
+            headers={"Authorization": f"Bearer {login.get_json()['token']}"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["status"], "recusado")
+        notifications = self.repository.get_all("notificacoes")
+        patient_notice = next(
+            item for item in notifications
+            if item.get("usuarioId") == 3 and item.get("tipo") == "recusa"
+        )
+        self.assertIn("Solicitação recusada", patient_notice["titulo"])
+
+    def test_schedule_update_cannot_remove_an_active_appointment_slot(self):
+        future_date = (date.today() + timedelta(days=30)).isoformat()
+        self.client.post(
+            "/api/agendamentos",
+            json={"pacienteId": 3, "medicoId": 2, "data": future_date, "hora": "08:00"},
+        )
+        doctor_client = self.app.test_client()
+        login = doctor_client.post(
+            "/api/login",
+            json={"email": "altemar@clinica.com", "senha": "123456"},
+        )
+        headers = {"Authorization": f"Bearer {login.get_json()['token']}"}
+        response = doctor_client.put(
+            "/api/medicos/2",
+            json={
+                "agenda": {
+                    "duracaoConsultaMinutos": 30,
+                    "horariosSemana": {},
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 409)
+        saved = self.repository.get_by_id("medicos", 2)
+        self.assertTrue(saved["agenda"]["horariosSemana"])
+
     def test_complete_appointment_crud_and_conflict_validation(self):
         future_date = (date.today() + timedelta(days=30)).isoformat()
         created = self.client.post(

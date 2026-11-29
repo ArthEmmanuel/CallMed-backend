@@ -18,6 +18,30 @@ def create_appointment_blueprint(controller):
         methods=["POST"],
     )
     blueprint.add_url_rule(
+        "/api/agenda/bloqueios/<int:block_id>",
+        "calendar_block_by_id",
+        token_required(controller.calendar_block_by_id),
+        methods=["DELETE"],
+    )
+    blueprint.add_url_rule(
+        "/api/profissional/resumo",
+        "professional_summary",
+        token_required(controller.professional_summary),
+        methods=["GET"],
+    )
+    blueprint.add_url_rule(
+        "/api/profissional/pacientes",
+        "professional_patients",
+        token_required(controller.professional_patients),
+        methods=["GET"],
+    )
+    blueprint.add_url_rule(
+        "/api/profissional/pacientes/<int:patient_id>",
+        "professional_patient_detail",
+        token_required(controller.professional_patient_detail),
+        methods=["GET"],
+    )
+    blueprint.add_url_rule(
         "/api/agendamentos",
         "appointments_collection",
         token_required(controller.appointments_collection),
@@ -28,6 +52,12 @@ def create_appointment_blueprint(controller):
         "appointment_by_id",
         token_required(controller.appointment_by_id),
         methods=["GET", "PUT", "DELETE"],
+    )
+    blueprint.add_url_rule(
+        "/api/agendamentos/<int:appointment_id>/reagendar",
+        "reschedule_appointment",
+        token_required(controller.reschedule_appointment),
+        methods=["POST"],
     )
     blueprint.add_url_rule(
         "/api/agenda",

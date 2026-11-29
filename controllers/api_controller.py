@@ -174,6 +174,25 @@ class ApiController:
             )
         )
 
+    def professional_profile(self):
+        actor = g.authenticated_user
+        if request.method == "PUT":
+            return jsonify(
+                self.directory.update_professional_profile(
+                    self._payload(),
+                    actor,
+                )
+            )
+        return jsonify(self.directory.get_professional_profile(actor))
+
+    def professional_validation_request(self):
+        return jsonify(
+            self.directory.request_professional_validation(
+                self._payload(),
+                g.authenticated_user,
+            )
+        ), 201
+
     def patient_by_id(self, patient_id):
         actor = g.authenticated_user
         if request.method == "DELETE":
@@ -400,6 +419,8 @@ class ApiController:
             "status": request.args.get("status"),
             "especialidade": request.args.get("especialidade"),
             "modalidade": request.args.get("modalidade"),
+            "busca": request.args.get("busca"),
+            "paciente": request.args.get("paciente"),
             "incluirDemonstracao": request.args.get(
                 "incluirDemonstracao", "false"
             ),
@@ -418,6 +439,53 @@ class ApiController:
                 g.authenticated_user,
             )
         ), 201
+
+    def calendar_block_by_id(self, block_id):
+        return jsonify(
+            self.appointments.delete_block(
+                block_id,
+                g.authenticated_user,
+            )
+        )
+
+    def professional_summary(self):
+        return jsonify(
+            self.appointments.get_professional_summary(
+                g.authenticated_user,
+                period=request.args.get("periodo", "mes"),
+                date_from=request.args.get("dataInicial"),
+                date_to=request.args.get("dataFinal"),
+            )
+        )
+
+    def professional_patients(self):
+        return jsonify(
+            self.appointments.list_linked_patients(
+                g.authenticated_user,
+                page=request.args.get("pagina", 1),
+                page_size=request.args.get("porPagina", 20),
+                search=request.args.get("busca", ""),
+                filtro=request.args.get("filtro", "todos"),
+                data_from=request.args.get("dataInicial", ""),
+                data_to=request.args.get("dataFinal", ""),
+            )
+        )
+
+    def professional_patient_detail(self, patient_id):
+        return jsonify(
+            self.appointments.get_linked_patient_detail(
+                patient_id,
+                g.authenticated_user,
+            )
+        )
+
+    def reschedule_appointment(self, appointment_id):
+        appointment, status = self.appointments.reschedule_appointment(
+            appointment_id,
+            self._payload(),
+            g.authenticated_user,
+        )
+        return jsonify(appointment), status
 
     def legacy_agenda(self):
         if request.method == "GET":
@@ -439,7 +507,10 @@ class ApiController:
     def notifications_collection(self):
         if request.method == "GET":
             return jsonify(
-                self.notifications.list_notifications(g.authenticated_user)
+                self.notifications.list_notifications(
+                    g.authenticated_user,
+                    category=request.args.get("categoria"),
+                )
             )
         if request.method == "PUT":
             return jsonify(
