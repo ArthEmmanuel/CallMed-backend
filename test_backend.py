@@ -3132,6 +3132,7 @@ class CallMedAIProviderTests(unittest.TestCase):
     @staticmethod
     def valid_interpretation(**overrides):
         payload = {
+            "assistant_response": "Entendi o que você relatou. Vamos seguir por partes.",
             "normalized_text": "dor no joelho",
             "categories": ["musculoesqueletico"],
             "body_region": "joelho",
@@ -3186,6 +3187,12 @@ class CallMedAIProviderTests(unittest.TestCase):
                 "email": "teste@example.com",
                 "estado_conversa": "asking_followup",
                 "aguardando": "duracao",
+                "preferencias": {
+                    "modalidade": "online",
+                    "cidade": "Campinas",
+                    "latitude": -22.9,
+                    "longitude": -47.0,
+                },
                 "ultima_pergunta": {"texto": "Faz quanto tempo?"},
                 "historico_recente": [
                     {"papel": "assistant", "conteudo": "Faz quanto tempo?"},
@@ -3199,6 +3206,10 @@ class CallMedAIProviderTests(unittest.TestCase):
 
         serialized_request = json.dumps(request_data["payload"], ensure_ascii=False)
         self.assertEqual(interpretation["duration"], "desde ontem")
+        self.assertEqual(
+            interpretation["assistant_response"],
+            "Entendi o que você relatou. Vamos seguir por partes.",
+        )
         self.assertEqual(request_data["authorization"], "Bearer unit-test-secret")
         self.assertEqual(request_data["timeout"], 12)
         self.assertFalse(request_data["payload"]["store"])
@@ -3209,6 +3220,10 @@ class CallMedAIProviderTests(unittest.TestCase):
         self.assertIn("[email removido]", serialized_request)
         self.assertIn("Faz quanto tempo?", serialized_request)
         self.assertIn("historico_recente", serialized_request)
+        self.assertIn("Campinas", serialized_request)
+        self.assertIn("online", serialized_request)
+        self.assertNotIn("latitude", serialized_request)
+        self.assertNotIn("longitude", serialized_request)
 
     def test_schema_validator_rejects_unknown_categories_and_missing_fields(self):
         invalid_category = self.valid_interpretation(categories=["cardiologista"])
@@ -3264,7 +3279,7 @@ class CallMedAIProviderTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(AIProviderError, "limite de requisições"):
             provider.interpret("meu joelho dói")
-        self.assertEqual(rate_limit_calls, 2)
+        self.assertEqual(rate_limit_calls, 1)
 
     def test_config_keeps_rules_mode_as_explicit_development_default(self):
         self.assertIsNone(create_ai_provider({"AI_PROVIDER": "rules"}))
@@ -3277,6 +3292,71 @@ class CallMedAIProviderTests(unittest.TestCase):
                 }
             )
 
+    def test_openai_configuration_defaults_to_current_structured_model(self):
+        provider = create_ai_provider(
+            {
+                "AI_PROVIDER": "openai",
+                "AI_EXTERNAL_DATA_APPROVED": True,
+                "OPENAI_API_KEY": "unit-test-secret",
+            }
+        )
+        self.assertEqual(provider.model, "gpt-6-luna")
+        self.assertTrue(provider.endpoint.endswith("/v1/responses"))
+
+    def test_empty_and_oversized_messages_are_rejected_before_persistence(self):
+        repository = InMemoryRepository()
+        service = TriageService(repository)
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+        saved_message_count = len(conversation["mensagens"])
+
+        for invalid_message in ("  ", "x" * 2001):
+            with self.subTest(length=len(invalid_message)):
+                with self.assertRaises(ServiceError) as raised:
+                    service.send_message(
+                        conversation["id"], invalid_message, actor
+                    )
+                self.assertEqual(raised.exception.status_code, 400)
+                saved = repository.get_by_id("triagens", conversation["id"])
+                self.assertEqual(len(saved["mensagens"]), saved_message_count)
+
+    def test_retry_with_same_client_message_id_does_not_duplicate_chat_turn(self):
+        class SyntheticProvider:
+            name = "synthetic-test"
+            model = "fixture"
+
+            def __init__(self):
+                self.calls = []
+
+            def interpret(self, message, _context=None):
+                self.calls.append(message)
+                return CallMedAIProviderTests.valid_interpretation(
+                    assistant_response="Recebi sua mensagem e vou continuar a triagem."
+                )
+
+        repository = InMemoryRepository()
+        provider = SyntheticProvider()
+        service = TriageService(repository, ai_provider=provider)
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+        client_message_id = str(uuid4())
+        text = "Estou procurando acompanhamento para meu coração"
+
+        first = service.send_message(
+            conversation["id"], text, actor, client_message_id
+        )
+        retried = service.send_message(
+            conversation["id"], text, actor, client_message_id
+        )
+
+        self.assertEqual(len(retried["mensagens"]), len(first["mensagens"]))
+        self.assertEqual(provider.calls, [text])
+        with self.assertRaises(ServiceError) as raised:
+            service.send_message(
+                conversation["id"], "mensagem diferente", actor, client_message_id
+            )
+        self.assertEqual(raised.exception.status_code, 409)
+
     def test_semantic_interpretation_adds_provenanced_fields_and_keeps_original(self):
         class SyntheticProvider:
             name = "synthetic-test"
@@ -3284,6 +3364,7 @@ class CallMedAIProviderTests(unittest.TestCase):
 
             def interpret(self, _message, _context=None):
                 return CallMedAIProviderTests.valid_interpretation(
+                    assistant_response="Entendi esse relato. Vou organizar a triagem com você.",
                     normalized_text="desconforto abdominal",
                     categories=["digestivo"],
                     body_region="abdômen",
@@ -3313,6 +3394,115 @@ class CallMedAIProviderTests(unittest.TestCase):
             updated["mensagens"][-2]["conteudo"],
             original,
         )
+        self.assertTrue(
+            updated["mensagens"][-1]["conteudo"].startswith(
+                "Entendi esse relato. Vou organizar a triagem com você.\n\n"
+            )
+        )
+
+    def test_model_reply_uses_recent_context_and_updates_search_preference(self):
+        class SyntheticProvider:
+            name = "synthetic-test"
+            model = "fixture"
+
+            def __init__(self):
+                self.calls = []
+
+            def interpret(self, message, context=None):
+                self.calls.append((message, context))
+                return CallMedAIProviderTests.valid_interpretation(
+                    assistant_response=f"Recebi sua mensagem: {message}."
+                )
+
+        repository = InMemoryRepository()
+        provider = SyntheticProvider()
+        service = TriageService(repository, ai_provider=provider)
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+
+        first = service.send_message(
+            conversation["id"],
+            "Estou procurando acompanhamento para meu coração",
+            actor,
+        )
+        self.assertTrue(
+            first["mensagens"][-1]["conteudo"].startswith(
+                "Recebi sua mensagem: Estou procurando acompanhamento para meu coração.\n\n"
+            )
+        )
+
+        second = service.send_message(
+            conversation["id"], "Prefiro atendimento online", actor
+        )
+        self.assertEqual(second["preferencias"]["modalidade"], "online")
+        self.assertTrue(
+            second["mensagens"][-1]["conteudo"].startswith(
+                "Recebi sua mensagem: Prefiro atendimento online.\n\n"
+            )
+        )
+        self.assertIn("online", second["mensagens"][-1]["conteudo"])
+        self.assertEqual(len(provider.calls), 2)
+        recent_history = provider.calls[1][1]["historico_recente"]
+        self.assertTrue(
+            any(
+                item["papel"] == "assistant"
+                and "Recebi sua mensagem" in item["conteudo"]
+                for item in recent_history
+            )
+        )
+
+    def test_provider_maps_authentication_and_model_errors_without_leaking_body(self):
+        cases = (
+            (401, "OPENAI_API_KEY"),
+            (403, "OPENAI_API_KEY"),
+            (404, "OPENAI_MODEL"),
+        )
+        for status, expected_message in cases:
+            with self.subTest(status=status):
+                def rejected(_request, timeout):
+                    raise HTTPError(
+                        "https://api.openai.com/v1/responses",
+                        status,
+                        "secret-bearing provider body",
+                        {},
+                        None,
+                    )
+
+                provider = OpenAIProvider(
+                    "unit-test-secret",
+                    external_data_approved=True,
+                    opener=rejected,
+                )
+                with self.assertRaises(AIProviderError) as raised:
+                    provider.interpret("dor no joelho")
+                self.assertIn(expected_message, str(raised.exception))
+                self.assertNotIn("secret-bearing", str(raised.exception))
+
+    def test_provider_timeout_returns_bounded_retryable_error(self):
+        calls = 0
+
+        def timeout(_request, timeout):
+            nonlocal calls
+            calls += 1
+            raise TimeoutError("private transport details")
+
+        provider = OpenAIProvider(
+            "unit-test-secret",
+            external_data_approved=True,
+            timeout_seconds=2,
+            opener=timeout,
+        )
+        with self.assertRaisesRegex(AIProviderError, "demorou além do limite"):
+            provider.interpret("dor no joelho")
+        self.assertEqual(calls, 1)
+
+    def test_provider_rejects_unsafe_or_empty_conversational_output(self):
+        with self.assertRaises(AIProviderError):
+            validate_interpretation(
+                self.valid_interpretation(assistant_response="<script>oi</script>")
+            )
+        with self.assertRaises(AIProviderError):
+            validate_interpretation(self.valid_interpretation(assistant_response=" "))
 
     def test_external_provider_waits_for_consent_and_can_be_revoked(self):
         class SyntheticExternalProvider:
@@ -3342,8 +3532,12 @@ class CallMedAIProviderTests(unittest.TestCase):
         self.assertEqual(provider.calls, [])
         self.assertIn("enviará", conversation["mensagens"][-1]["conteudo"])
 
+        consent_request_id = str(uuid4())
         clarification = service.send_message(
-            conversation["id"], "estou com dor no joelho", actor
+            conversation["id"],
+            "estou com dor no joelho",
+            actor,
+            consent_request_id,
         )
         self.assertEqual(clarification["aguardando"], "consentimento_ia")
         self.assertIsNone(clarification["dados"]["queixa_principal"])
@@ -3352,6 +3546,14 @@ class CallMedAIProviderTests(unittest.TestCase):
             [message["conteudo"] for message in clarification["mensagens"]],
         )
         self.assertEqual(provider.calls, [])
+        clarified_count = len(clarification["mensagens"])
+        retried_clarification = service.send_message(
+            conversation["id"],
+            "estou com dor no joelho",
+            actor,
+            consent_request_id,
+        )
+        self.assertEqual(len(retried_clarification["mensagens"]), clarified_count)
 
         accepted = service.send_message(conversation["id"], "sim.", actor)
         self.assertEqual(
@@ -3371,6 +3573,7 @@ class CallMedAIProviderTests(unittest.TestCase):
 
         after_safety = service.send_message(conversation["id"], "não", actor)
         self.assertEqual(after_safety["aguardando"], "duracao")
+        self.assertEqual(provider.calls, ["dor no joelho", "não"])
         revoked = service.send_message(
             conversation["id"],
             "quero revogar o consentimento e interromper o envio externo",
@@ -3386,7 +3589,7 @@ class CallMedAIProviderTests(unittest.TestCase):
         self.assertEqual(revoked["aguardando"], "duracao")
 
         continued = service.send_message(conversation["id"], "há dois dias", actor)
-        self.assertEqual(provider.calls, ["dor no joelho"])
+        self.assertEqual(provider.calls, ["dor no joelho", "não"])
         self.assertEqual(continued["interpretacoes"][-1]["provedor"], "regras_locais")
 
     def test_external_provider_is_never_called_after_consent_is_declined(self):

@@ -290,7 +290,7 @@ class TriageService:
         )
         return self._save(conversation)
 
-    def send_message(self, conversation_id, text, actor):
+    def send_message(self, conversation_id, text, actor, client_message_id=None):
         if not isinstance(text, str) or not text.strip():
             raise ServiceError("A mensagem deve ser um texto não vazio", 400)
         text = text.strip()
@@ -301,7 +301,35 @@ class TriageService:
             )
 
         conversation = self._get_owned_conversation(conversation_id, actor)
-        if conversation["estado"] in {"urgent_referral", "pending_matchmaking"}:
+        if client_message_id is not None:
+            if not isinstance(client_message_id, str) or not re.fullmatch(
+                r"[A-Za-z0-9_-]{8,100}", client_message_id
+            ):
+                raise ServiceError("Identificador da mensagem inválido", 400) from None
+            previous_message = next(
+                (
+                    message
+                    for message in conversation.get("mensagens", [])
+                    if message.get("papel") == "user"
+                    and message.get("client_message_id") == client_message_id
+                ),
+                None,
+            )
+            if previous_message:
+                if previous_message.get("conteudo") != text:
+                    raise ServiceError(
+                        "O identificador já foi usado por outra mensagem", 409
+                    )
+                return conversation
+            if client_message_id in conversation.get(
+                "processed_client_message_ids", []
+            ):
+                return conversation
+        if conversation["estado"] in {
+            "urgent_referral",
+            "pending_matchmaking",
+            "completed",
+        }:
             raise ServiceError(
                 "Esta conversa não aceita novas mensagens neste estado", 409
             )
@@ -311,6 +339,13 @@ class TriageService:
             )
 
         self._append_message(conversation, "user", text)
+        if client_message_id:
+            conversation["mensagens"][-1]["client_message_id"] = client_message_id
+            processed_ids = conversation.setdefault(
+                "processed_client_message_ids", []
+            )
+            processed_ids.append(client_message_id)
+            del processed_ids[:-200]
         normalized_text = normalize_symptom_text(text)
         conversation["mensagens"][-1]["texto_normalizado"] = normalized_text
         if normalized_text != normalize_text(text):
@@ -331,7 +366,28 @@ class TriageService:
         ):
             return self._revoke_external_consent(conversation, awaiting)
 
+        interpretation = None
+        can_use_external_interpretation = self._external_interpretation_enabled(
+            conversation
+        )
+        if can_use_external_interpretation:
+            try:
+                interpretation = self.ai_provider.interpret(
+                    text, self._build_provider_context(conversation)
+                )
+            except AIProviderError as error:
+                # Do not commit the submitted message if interpretation failed.
+                conversation["mensagens"].pop()
+                raise ServiceError(str(error), 503) from None
+        elif awaiting in {"queixa_principal", "resumo_correcao", *QUESTIONS.keys()}:
+            self._record_rule_interpretation(conversation, text)
+
         if self._respond_to_conversational_intent(conversation, text):
+            self._attach_ai_response(
+                conversation,
+                interpretation,
+                user_text=text,
+            )
             return self._save(conversation)
 
         data = conversation["dados"]
@@ -351,26 +407,10 @@ class TriageService:
                     self._contradiction_question(conflict),
                     state="clarifying_information",
                 )
-                return self._save(conversation)
-        interpretation = None
-        can_use_external_interpretation = self._external_interpretation_enabled(
-            conversation
-        )
-        if can_use_external_interpretation and awaiting in {
-            "queixa_principal",
-            "resumo_correcao",
-            *QUESTIONS.keys(),
-        }:
-            try:
-                interpretation = self.ai_provider.interpret(
-                    text, self._build_provider_context(conversation)
+                self._attach_ai_response(
+                    conversation, interpretation, user_text=text
                 )
-            except AIProviderError as error:
-                # Do not commit the submitted message if semantic analysis failed.
-                conversation["mensagens"].pop()
-                raise ServiceError(str(error), 503) from None
-        elif awaiting in {"queixa_principal", "resumo_correcao", *QUESTIONS.keys()}:
-            self._record_rule_interpretation(conversation, text)
+                return self._save(conversation)
 
         if awaiting == "queixa_principal":
             data["queixa_principal"] = text
@@ -463,6 +503,9 @@ class TriageService:
                             "usar esta triagem como recomendação."
                         ),
                     )
+                    self._attach_ai_response(
+                        conversation, interpretation, user_text=text
+                    )
                     return self._save(conversation)
                 self._ask(
                     conversation,
@@ -520,6 +563,7 @@ class TriageService:
         else:
             raise ServiceError("Estado de conversa inválido", 409)
 
+        self._attach_ai_response(conversation, interpretation, user_text=text)
         return self._save(conversation)
 
     def _find_contradiction(self, data, text, expected_field):
@@ -993,11 +1037,58 @@ class TriageService:
         context = dict(conversation.get("dados", {}))
         context["estado_conversa"] = conversation.get("estado")
         context["aguardando"] = conversation.get("aguardando")
+        context["preferencias"] = conversation.get("preferencias", {})
         context["ultima_pergunta"] = conversation.get(
             "contexto_conversacional", {}
         ).get("ultima_pergunta")
         context["historico_recente"] = recent_messages
         return context
+
+    @staticmethod
+    def _is_medical_advice_request(text):
+        normalized = normalize_text(text)
+        return any(
+            phrase in normalized
+            for phrase in (
+                "voce faz diagnostico",
+                "pode me diagnosticar",
+                "qual e meu diagnostico",
+                "o que eu tenho",
+                "qual doenca eu tenho",
+                "qual remedio",
+                "qual medicamento",
+                "posso tomar",
+                "devo tomar",
+                "qual antibiotico",
+                "me indica um remedio",
+            )
+        )
+
+    @staticmethod
+    def _attach_ai_response(
+        conversation, interpretation, replace_last=False, user_text=None
+    ):
+        if not interpretation or TriageService._is_medical_advice_request(
+            user_text or ""
+        ):
+            return
+        response = interpretation["assistant_response"].strip()
+        if not response:
+            raise ServiceError(
+                "O assistente não retornou uma resposta válida. Tente novamente.",
+                503,
+            )
+        messages = conversation.setdefault("mensagens", [])
+        if messages and messages[-1].get("papel") == "assistant":
+            if replace_last:
+                messages[-1]["conteudo"] = response
+                return
+            existing = messages[-1].get("conteudo", "")
+            if response == existing or existing.startswith(response + "\n\n"):
+                return
+            messages[-1]["conteudo"] = f"{response}\n\n{existing}"
+            return
+        TriageService._append_message(conversation, "assistant", response)
 
     def _handle_external_consent(self, conversation, text):
         answer = normalize_text(text)

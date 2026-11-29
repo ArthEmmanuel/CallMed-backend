@@ -53,7 +53,7 @@ def load_config():
             "AI_EXTERNAL_DATA_APPROVED", "false"
         ).lower() in {"1", "true", "yes"},
         "OPENAI_API_KEY": os.getenv("OPENAI_API_KEY"),
-        "OPENAI_MODEL": os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
+        "OPENAI_MODEL": os.getenv("OPENAI_MODEL", "gpt-6-luna"),
         "OPENAI_BASE_URL": os.getenv(
             "OPENAI_BASE_URL", "https://api.openai.com/v1"
         ),

@@ -48,10 +48,14 @@ class TriageController:
     def conversation_messages(self, conversation_id):
         payload = self._payload()
         message = payload.get("mensagem", payload.get("message"))
+        client_message_id = payload.get(
+            "client_message_id", payload.get("clientMessageId")
+        )
         return jsonify(
             self.triage.send_message(
                 conversation_id,
                 message,
                 g.authenticated_user,
+                client_message_id=client_message_id,
             )
         )

@@ -323,7 +323,7 @@ aplicam às rotas indicadas como `Token`.
 | `POST` | `/api/matchmaking` | Token | Busca tradicional por filtros ou matchmaking após triagem concluída e especialidade selecionada. |
 | `GET`, `POST` | `/api/triagem/conversas` | Token | Lista conversas próprias ou inicia uma nova triagem conversacional. |
 | `GET`, `PATCH`, `DELETE` | `/api/triagem/conversas/<conversa_id>` | Token | Consulta, corrige os campos estruturados ou exclui conversa própria. |
-| `POST` | `/api/triagem/conversas/<conversa_id>/mensagens` | Token | Envia uma resposta e continua a conversa do estado salvo. |
+| `POST` | `/api/triagem/conversas/<conversa_id>/mensagens` | Token | Envia uma resposta; `clientMessageId` opcional torna reenvios idempotentes. |
 
 O cadastro público de paciente cria o usuário e seu perfil vinculado. Para
 cadastrar um médico, envie `tipo: "clinica"`, `tipoClinica: "medico"`,
@@ -549,11 +549,15 @@ no resumo.
 
 O modo padrão `AI_PROVIDER=rules` usa somente as regras locais já existentes e
 é identificado pela API como `regras_locais`; não representa uma chamada a um
-LLM. O candidato externo implementado é OpenAI Responses API, com saída
-estruturada em JSON Schema, validação independente no backend e `store=false`.
-O adapter envia apenas a mensagem atual e um conjunto pequeno de campos já
-coletados, sem IDs de paciente, e remove e-mails, telefones e CPFs detectáveis.
-Isso reduz dados enviados, mas não garante anonimização completa.
+LLM. O provedor externo implementado é OpenAI Responses API, com saída estruturada
+em JSON Schema, validação independente no backend e `store=false`. Uma resposta
+estruturada contém a fala natural do assistente e os campos de interpretação. A
+fala é combinada com a próxima resposta oficial do fluxo; segurança, estado,
+especialidades e matchmaking continuam controlados pelo backend. O adapter
+envia a mensagem atual, até seis mensagens recentes e uma lista permitida de
+dados e preferências, sem IDs de paciente nem coordenadas. Remove e-mails,
+telefones e CPFs detectáveis, o que reduz dados enviados, mas não garante
+anonimização completa.
 
 Quando esse provedor está habilitado, cada conversa pede autorização antes
 da coleta de sintomas para interpretação externa. Depois do aceite, a mensagem
@@ -570,14 +574,15 @@ de cada paciente.
 O requisito de implantação em nuvem exclui Ollama/modelos locais. Não há
 credencial de IA configurada neste ambiente, portanto não foi possível medir
 qualidade real em português brasileiro, latência ou custo, nem executar uma
-requisição externa. `gpt-4.1-mini` é apenas o modelo candidato configurável,
-não um modelo validado para uso clínico. Google Gemini e Anthropic Claude também
-documentam saída estruturada; sem credenciais e avaliação no mesmo conjunto
-sintético, não há evidência para declarar um vencedor por qualidade. A escolha
-do adapter OpenAI reduz a integração inicial a um provedor e permite saída
-estruturada no Responses API. Custos dependem do modelo, volume e tamanho das
-mensagens; consulte a [tabela oficial de preços](https://openai.com/api/pricing/)
-antes de habilitar e defina limites/orçamento no projeto.
+requisição externa. `gpt-6-luna` é o modelo configurado por padrão para tarefas
+de alto volume e custo reduzido; a documentação oficial confirma suporte a
+Responses API e saídas estruturadas. Isso não valida o modelo para uso clínico.
+Google Gemini e Anthropic Claude também documentam saída estruturada; sem
+credenciais e avaliação no mesmo conjunto sintético, não há evidência para
+declarar um vencedor por qualidade. Custos dependem do modelo, volume e tamanho
+das mensagens; consulte a [página oficial do modelo](https://developers.openai.com/api/docs/models/gpt-6-luna)
+e a [tabela oficial de preços](https://openai.com/api/pricing/) antes de
+habilitar e defina limites/orçamento no projeto.
 
 As referências consultadas em 2026-11-27 documentam saída JSON com schema na
 [OpenAI](https://platform.openai.com/docs/guides/structured-outputs), no
@@ -603,13 +608,15 @@ não foi validada por profissional de saúde.
 
 #### Configuração e falhas
 
-Para desenvolvimento, mantenha `AI_PROVIDER=rules`. Para habilitar o candidato
-externo no Railway, configure no ambiente privado do backend:
+Para desenvolvimento, mantenha `AI_PROVIDER=rules`. Para habilitar a IA
+externa no Railway, adicione as variáveis abaixo ao serviço privado do backend:
 
 ```text
 AI_PROVIDER=openai
-OPENAI_API_KEY=<chave fornecida pelo responsável do projeto>
-OPENAI_MODEL=gpt-4.1-mini
+OPENAI_API_KEY=<chave privada do projeto OpenAI>
+OPENAI_MODEL=gpt-6-luna
+OPENAI_BASE_URL=https://api.openai.com/v1
+AI_REQUEST_TIMEOUT_SECONDS=12
 AI_EXTERNAL_DATA_APPROVED=true
 ```
 
@@ -622,7 +629,9 @@ nomes e placeholders. Sem a chave ou sem a aprovação explícita, o provedor
 externo não inicia; a aplicação não finge uma resposta de IA. Timeout, limite
 de requisições, erro do provedor ou JSON inválido retornam `503`, não aplicam
 uma interpretação e preservam a conversa já salva. O texto submetido continua
-no campo do frontend para que o paciente possa tentar novamente.
+no campo do frontend para que o paciente possa tentar novamente. A interface
+mantém o mesmo `clientMessageId` ao repetir o envio; se a primeira chamada já
+foi persistida, o backend devolve a conversa existente sem duplicar a mensagem.
 
 Sem provedor externo, testes unitários usam interpretações sintéticas somente
 em mocks e validam schema, redaction, integração e falha. Eles não comprovam
