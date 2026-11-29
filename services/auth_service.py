@@ -29,7 +29,7 @@ class AuthService:
             "token": self.serializer.dumps({"sub": str(user["id"])}),
             "tipo_token": "Bearer",
             "expires_in": self.token_max_age_seconds,
-            "usuario": self.users.public_user(user),
+            "usuario": self.users.get_profile(user["id"], user),
         }
 
     def user_from_token(self, token):

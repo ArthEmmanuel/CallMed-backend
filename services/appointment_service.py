@@ -49,8 +49,7 @@ class AppointmentService:
                 (
                     item
                     for item in self.repository.get_all("medicos")
-                    if str(item.get("usuarioId", item.get("id")))
-                    == str(actor.get("id"))
+                    if owns_profile(item, actor)
                 ),
                 None,
             )
@@ -68,7 +67,7 @@ class AppointmentService:
                 (
                     item
                     for item in self.repository.get_all("pacientes")
-                    if str(item.get("usuarioId")) == str(actor.get("id"))
+                    if owns_profile(item, actor)
                 ),
                 None,
             )
@@ -324,8 +323,7 @@ class AppointmentService:
                 (
                     item
                     for item in self.repository.get_all("medicos")
-                    if str(item.get("usuarioId", item.get("id")))
-                    == str(actor.get("id"))
+                    if owns_profile(item, actor)
                 ),
                 None,
             )
@@ -337,9 +335,7 @@ class AppointmentService:
         doctor = self._find_related("medicos", doctor_id)
         if doctor is None:
             raise ServiceError("Profissional não encontrado", 404)
-        if role == "medico" and str(
-            doctor.get("usuarioId", doctor.get("id"))
-        ) != str(actor.get("id")):
+        if role == "medico" and not owns_profile(doctor, actor):
             raise ServiceError("Acesso não autorizado", 403)
 
         block_date = str(payload.get("data", "")).strip()

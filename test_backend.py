@@ -429,9 +429,146 @@ class BackendTests(unittest.TestCase):
         stored_user = self.repository.get_by_id("usuarios", 1)
         self.assertTrue(check_password_hash(stored_user["senha"], "123456"))
         self.assertEqual(resp.get_json()["usuario"]["tipo"], "admin")
+        self.assertEqual(resp.get_json()["usuario"]["papel"], "admin")
         profile = self.client.get("/api/perfil/1")
         self.assertEqual(profile.status_code, 200)
         self.assertEqual(profile.get_json()["tipo"], "admin")
+        self.assertEqual(profile.get_json()["papel"], "admin")
+
+    def test_authenticated_profile_uses_token_and_resolves_doctor_link(self):
+        doctor = self.client.post(
+            "/api/cadastro",
+            json={
+                "nome": "Profissional vinculado",
+                "email": f"profissional-{uuid4().hex}@clinica.test",
+                "senha": "senha-segura",
+                "tipo": "clinica",
+                "tipoClinica": "medico",
+                "especialidade": "Cardiologia",
+                "crm": "123456-SP",
+            },
+        )
+        self.assertEqual(doctor.status_code, 201)
+        doctor_email = doctor.get_json()["usuario"]["email"]
+        doctor_login = self.client.post(
+            "/api/login",
+            json={"email": doctor_email, "senha": "senha-segura"},
+        )
+        self.assertEqual(doctor_login.status_code, 200)
+        login_user = doctor_login.get_json()["usuario"]
+        doctor_headers = {
+            "Authorization": f"Bearer {doctor_login.get_json()['token']}"
+        }
+
+        current = self.client.get("/api/auth/me", headers=doctor_headers)
+        self.assertEqual(current.status_code, 200)
+        profile = current.get_json()
+        self.assertEqual(login_user["papel"], "medico")
+        self.assertEqual(profile["papel"], "medico")
+        self.assertEqual(profile["id"], login_user["id"])
+        self.assertEqual(profile["medicoId"], 5)
+        self.assertEqual(profile["statusProfissional"], "pendente_validacao")
+        self.assertEqual(profile["especialidade"], "Cardiologia")
+        appointment_date = (date.today() + timedelta(days=30)).isoformat()
+        self.repository.collections["agendamentos"].extend(
+            [
+                {
+                    "id": 901,
+                    "pacienteId": 3,
+                    "medicoId": 5,
+                    "data": appointment_date,
+                    "hora": "10:00",
+                    "status": "confirmado",
+                },
+                {
+                    "id": 902,
+                    "pacienteId": 3,
+                    "medicoId": 2,
+                    "data": appointment_date,
+                    "hora": "11:00",
+                    "status": "confirmado",
+                },
+            ]
+        )
+        calendar = self.client.get(
+            "/api/agenda/calendario"
+            f"?dataInicial={appointment_date}&dataFinal={appointment_date}",
+            headers=doctor_headers,
+        )
+        self.assertEqual(calendar.status_code, 200)
+        self.assertEqual(
+            [event["id"] for event in calendar.get_json()["eventos"]],
+            [901],
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/perfil/{login_user['id']}", headers=doctor_headers
+            ).get_json(),
+            profile,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/administradores", headers=doctor_headers
+            ).status_code,
+            403,
+        )
+
+    def test_authenticated_profile_does_not_merge_an_unrelated_patient_by_id(self):
+        self.repository.collections["pacientes"].append(
+            {
+                "id": 2,
+                "usuarioId": 999,
+                "nome": "Registro de outra pessoa",
+                "email": "outra-pessoa@example.test",
+                "telefone": "dados-privados",
+                "dataNascimento": "1980-01-01",
+            }
+        )
+        doctor_login = self.client.post(
+            "/api/login",
+            json={"email": "altemar@clinica.com", "senha": "123456"},
+        )
+        headers = {
+            "Authorization": f"Bearer {doctor_login.get_json()['token']}"
+        }
+        profile = self.client.get("/api/auth/me", headers=headers)
+        self.assertEqual(profile.status_code, 200)
+        self.assertEqual(profile.get_json()["papel"], "medico")
+        self.assertEqual(profile.get_json()["medicoId"], 2)
+        self.assertNotIn("dataNascimento", profile.get_json())
+        self.assertNotEqual(profile.get_json().get("telefone"), "dados-privados")
+
+    def test_authenticated_profile_requires_a_valid_token(self):
+        anonymous = self.app.test_client()
+        self.assertEqual(anonymous.get("/api/auth/me").status_code, 401)
+
+    def test_profile_ownership_never_falls_back_to_a_matching_collection_id(self):
+        from services.helpers import owns_profile
+
+        account = {"id": 12, "email": "account@example.test"}
+        unrelated_profile = {
+            "id": 12,
+            "email": "another@example.test",
+        }
+        unlinked_profile = {"id": 12}
+        self.assertFalse(owns_profile(unrelated_profile, account))
+        self.assertFalse(owns_profile(unlinked_profile, account))
+        self.assertTrue(
+            owns_profile(
+                {"id": 98, "email": "ACCOUNT@example.test"}, account
+            )
+        )
+
+    def test_role_normalization_handles_casing_and_accents_without_guessing(self):
+        from services.authorization import is_admin, user_role
+
+        self.assertEqual(user_role({"tipo": "MÉDICO"}), "medico")
+        self.assertEqual(
+            user_role({"tipo": "CLINICA", "tipoClinica": "Médico"}),
+            "medico",
+        )
+        self.assertTrue(is_admin({"tipoClinica": "ADMIN"}))
+        self.assertIsNone(user_role({"tipo": "perfil-desconhecido"}))
 
     def test_admin_identity_is_canonical_and_cannot_be_assigned_by_a_user(self):
         patient_client = self.app.test_client()

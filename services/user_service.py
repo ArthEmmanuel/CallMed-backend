@@ -5,7 +5,7 @@ import unicodedata
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from repositories.data_repository import DataRepository
-from services.authorization import is_admin
+from services.authorization import is_admin, user_role
 from services.errors import ServiceError
 from services.helpers import merge_profile, normalize_profile_payload, sanitize_user
 
@@ -242,7 +242,21 @@ class UserService:
     def get_profile(self, user_id, actor):
         user = self._find_user(self._parse_id(user_id))
         self._require_self_or_admin(user, actor)
-        return merge_profile(user, self._find_patient_profile(user))
+        role = user_role(user)
+        patient = self._find_patient_profile(user) if role == "paciente" else None
+        profile = merge_profile(user, patient)
+        if role == "medico":
+            doctor = self._find_doctor_profile(user)
+            if doctor:
+                profile["medicoId"] = doctor.get("id")
+                profile["statusProfissional"] = doctor.get("status")
+                profile["especialidade"] = doctor.get("especialidade")
+        return profile
+
+    def get_current_profile(self, actor):
+        if not isinstance(actor, dict) or actor.get("id") is None:
+            raise ServiceError("Sessão sem usuário válido", 401)
+        return self.get_profile(actor["id"], actor)
 
     def update_profile(self, user_id, payload, actor):
         if not isinstance(payload, dict) or not payload:
@@ -310,12 +324,49 @@ class UserService:
         self.repository.replace("pacientes", patient)
 
     def _find_patient_profile(self, user):
+        if user_role(user) != "paciente":
+            return None
         patient = self.repository.find_by_field(
             "pacientes", "usuarioId", user.get("id")
         )
-        if patient is None:
-            patient = self.repository.get_by_id("pacientes", user.get("id"))
-        return patient
+        if patient is not None and self._profile_belongs_to_user(patient, user):
+            return patient
+
+        email = str(user.get("email") or "").strip()
+        if email:
+            patient = self.repository.find_by_field("pacientes", "email", email)
+            if patient is not None and self._profile_belongs_to_user(patient, user):
+                return patient
+
+        return None
+
+    def _find_doctor_profile(self, user):
+        doctor = self.repository.find_by_field(
+            "medicos", "usuarioId", user.get("id")
+        )
+        if doctor is not None and self._profile_belongs_to_user(doctor, user):
+            return doctor
+
+        email = str(user.get("email") or "").strip()
+        if email:
+            doctor = self.repository.find_by_field("medicos", "email", email)
+            if doctor is not None and self._profile_belongs_to_user(doctor, user):
+                return doctor
+
+        return None
+
+    @staticmethod
+    def _profile_belongs_to_user(profile, user):
+        profile_user_id = profile.get("usuarioId")
+        if profile_user_id is not None:
+            return str(profile_user_id) == str(user.get("id"))
+
+        profile_email = str(profile.get("email") or "").strip()
+        user_email = str(user.get("email") or "").strip()
+        if profile_email and user_email:
+            return profile_email.casefold() == user_email.casefold()
+
+        return False
 
     def _find_user(self, user_id):
         user = self.repository.get_by_id("usuarios", user_id)

@@ -7,6 +7,12 @@ def create_user_blueprint(controller):
     blueprint = Blueprint("users", __name__)
     blueprint.add_url_rule("/api/login", "login", controller.login, methods=["POST"])
     blueprint.add_url_rule(
+        "/api/auth/me",
+        "current_profile",
+        token_required(controller.current_profile),
+        methods=["GET"],
+    )
+    blueprint.add_url_rule(
         "/api/usuarios",
         "users_collection",
         admin_required(controller.users_collection),

@@ -1,7 +1,17 @@
+import unicodedata
+
+
+def _normalized_role(value):
+    value = unicodedata.normalize("NFKD", str(value or "").strip().casefold())
+    return "".join(
+        character for character in value if not unicodedata.combining(character)
+    )
+
+
 def is_admin(user):
     return bool(user) and (
-        str(user.get("tipoClinica", "")).casefold() == "admin"
-        or str(user.get("tipo", "")).casefold() == "admin"
+        _normalized_role(user.get("tipoClinica")) == "admin"
+        or _normalized_role(user.get("tipo")) == "admin"
     )
 
 
@@ -9,10 +19,10 @@ def user_role(user):
     if is_admin(user):
         return "admin"
 
-    role = str(user.get("tipo", "")).casefold()
-    clinic_role = str(user.get("tipoClinica", "")).casefold()
+    role = _normalized_role(user.get("tipo"))
+    clinic_role = _normalized_role(user.get("tipoClinica"))
     if role == "paciente":
         return "paciente"
-    if role in {"medico", "médico"} or clinic_role in {"medico", "médico"}:
+    if role == "medico" or clinic_role == "medico":
         return "medico"
-    return role
+    return None

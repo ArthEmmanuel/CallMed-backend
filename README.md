@@ -267,6 +267,9 @@ registra os Blueprints. Não contém operações CRUD nem consultas MongoDB.
 - Senhas novas são armazenadas com hash. Quando uma senha antiga em texto
   simples é validada com sucesso, ela é substituída por hash.
 - Respostas de usuário não devem incluir senha, hash ou configuração secreta.
+- As respostas de login e `GET /api/auth/me` incluem `papel` canônico quando
+  os campos persistidos identificam com segurança `admin`, `medico` ou
+  `paciente`; o campo legado `tipo` continua disponível.
 - Rotas protegidas exigem `Authorization: Bearer <token>`.
 - Tokens expiram após `TOKEN_MAX_AGE_SECONDS`; não há endpoint de refresh ou
   logout no momento.
@@ -292,6 +295,7 @@ aplicam às rotas indicadas como `Token`.
 | `GET` | `/api/health` | Público | Verificação de vida da API. |
 | `GET` | `/api/healthz` | Público | Verificação alternativa de vida. |
 | `POST` | `/api/login` | Público | Login com `email` e `senha`. |
+| `GET` | `/api/auth/me` | Token | Recupera o perfil atual a partir do usuário associado ao token, sem confiar em um ID enviado pelo cliente. |
 | `POST` | `/api/cadastro` | Público | Cadastro de usuário; não permite criar admin. |
 | `GET`, `POST` | `/api/usuarios` | Admin | Lista ou cria usuários. |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/usuarios/<id>` | Token | Consulta, atualiza ou exclui o próprio usuário; admin pode administrar outros. |

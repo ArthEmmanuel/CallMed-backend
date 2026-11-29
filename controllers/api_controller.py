@@ -106,6 +106,11 @@ class ApiController:
             )
         ), 200
 
+    def current_profile(self):
+        return jsonify(
+            self.users.get_current_profile(g.authenticated_user)
+        ), 200
+
     def accessibility_preferences(self):
         actor = g.authenticated_user
         if request.method == "GET":

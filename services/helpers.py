@@ -1,3 +1,6 @@
+from services.authorization import user_role
+
+
 def as_id(value):
     try:
         return int(value)
@@ -73,13 +76,13 @@ def owns_profile(profile, actor):
     if profile_user_id is not None:
         return str(profile_user_id) == str(actor.get("id"))
 
-    profile_email = profile.get("email")
-    if profile_email:
-        return str(profile_email).casefold() == str(
-            actor.get("email", "")
-        ).casefold()
+    profile_email = str(profile.get("email") or "").strip()
+    actor_email = str(actor.get("email") or "").strip()
+    if profile_email and actor_email:
+        return profile_email.casefold() == actor_email.casefold()
 
-    return str(profile.get("id")) == str(actor.get("id"))
+    # Profile IDs belong to their own collections. Never treat one as a user ID.
+    return False
 
 
 def sanitize_user(user):
@@ -93,6 +96,9 @@ def sanitize_user(user):
         or str(response.get("tipoClinica", "")).casefold() == "admin"
     ):
         response["tipo"] = "admin"
+    role = user_role(response)
+    if role in {"admin", "medico", "paciente"}:
+        response["papel"] = role
     return response
 
 
