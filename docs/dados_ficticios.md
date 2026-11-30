@@ -19,35 +19,35 @@ real, nenhum e-mail recebe mensagens e todos os telefones/CRMs são inválidos.
 Senha comum de desenvolvimento para todas as contas abaixo: `123456`.
 
 Os botões de demonstração (`/api/demo-login/<role>`) tentam primeiro
-`admin.qa1@callmed.test`, `medico.qa1@callmed.test` e
-`paciente.qa1@callmed.test`. Se o seed ainda não tiver sido aplicado, eles usam
-como fallback as contas legadas `admin@AgendaMed.com`, `altemar@clinica.com` e
-`sabrina@AgendaMed.com`. Esse fallback existe apenas para não quebrar instalações
-já publicadas; nenhuma conta real é alterada.
+`admin.qa1@callmed.test` (Helena), `medico.qa1@callmed.test` (Dr. Altemar) e
+`paciente.qa1@callmed.test` (Sabrina). Se o seed ainda não tiver sido aplicado,
+eles usam como fallback as contas legadas `admin@AgendaMed.com` (Helena),
+`altemar@clinica.com` (Dr. Altemar) e `sabrina@AgendaMed.com` (Sabrina). Esse
+fallback existe apenas para não quebrar instalações já publicadas; nenhuma conta
+real é alterada.
 
-| Perfil | E-mail | Permissões |
-|---|---|---|
-| Administrador | `admin.qa1@callmed.test` | CRUD administrativo, aprovação de profissionais, auditoria |
-| Administrador | `admin.qa2@callmed.test` | Mesmo escopo do administrador 1 |
-| Médico | `medico.qa1@callmed.test` | Agenda, solicitações, pacientes, perfil profissional, notificações |
-| Médico | `medico.qa2@callmed.test` | Mesmo escopo do médico 1 |
-| Médico | `medico.qa3@callmed.test` | Mesmo escopo do médico 1 |
-| Médico | `medico.qa4@callmed.test` | Mesmo escopo do médico 1 |
-| Paciente | `paciente.qa1@callmed.test` | Busca, pré-triagem, agendamentos, notificações, perfil |
-| Paciente | `paciente.qa2@callmed.test` | Mesmo escopo do paciente 1 |
-| Paciente | `paciente.qa3@callmed.test` | Mesmo escopo do paciente 1 |
-| Paciente | `paciente.qa4@callmed.test` | Mesmo escopo do paciente 1 |
-| Paciente | `paciente.qa5@callmed.test` | Mesmo escopo do paciente 1 |
-| Paciente | `paciente.qa6@callmed.test` | Mesmo escopo do paciente 1 |
+| Perfil | Nome | E-mail | Permissões |
+|---|---|---|---|
+| Administradora | Helena | `admin.qa1@callmed.test` | CRUD administrativo, aprovação de profissionais, auditoria |
+| Administradora | Mariana Costa | `admin.qa2@callmed.test` | Mesmo escopo da administradora 1 |
+| Médico | Dr. Altemar | `medico.qa1@callmed.test` | Agenda, solicitações, pacientes, perfil profissional, notificações |
+| Médica | Dra. Luiza Ferreira | `medico.qa2@callmed.test` | Mesmo escopo do médico 1 |
+| Médico | Dr. Rafael Nunes | `medico.qa3@callmed.test` | Mesmo escopo do médico 1 |
+| Médica | Dra. Beatriz Rocha | `medico.qa4@callmed.test` | Mesmo escopo do médico 1 |
+| Paciente | Sabrina | `paciente.qa1@callmed.test` | Busca, pré-triagem, agendamentos, notificações, perfil |
+| Paciente | Camila Oliveira | `paciente.qa2@callmed.test` | Mesmo escopo do paciente 1 |
+| Paciente | Diego Santos | `paciente.qa3@callmed.test` | Mesmo escopo do paciente 1 |
+| Paciente | Fernanda Lima | `paciente.qa4@callmed.test` | Mesmo escopo do paciente 1 |
+| Paciente | Gustavo Pereira | `paciente.qa5@callmed.test` | Mesmo escopo do paciente 1 |
+| Paciente | Isabela Ribeiro | `paciente.qa6@callmed.test` | Mesmo escopo do paciente 1 |
 
 ## Dados relacionados
 
 O conjunto cria, de forma determinística:
 
-- 3 clínicas fictícias (`Clínica Aurora Fictícia`, `Clínica Boreal Fictícia`,
-  `Clínica Coral Fictícia`);
-- 4 especialidades ativas (`Cardiologia Fictícia`, `Clínica Geral Fictícia`,
-  `Dermatologia Fictícia`, `Ortopedia Fictícia`);
+- 3 clínicas (`Clínica Aurora`, `Clínica Boreal`, `Clínica Coral`);
+- 4 especialidades ativas (`Cardiologia`, `Clínica Geral`, `Dermatologia`,
+  `Ortopedia`);
 - 4 médicos com agenda semanal e um bloqueio fictício;
 - 6 pacientes com perfil vinculado à respectiva conta;
 - 12 agendamentos cobrindo pendente, confirmado, reagendado, concluído,

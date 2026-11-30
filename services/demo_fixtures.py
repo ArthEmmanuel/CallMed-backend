@@ -70,13 +70,16 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
     clinic_ids = tuple(9601 + index for index in range(3))
     specialty_ids = tuple(9501 + index for index in range(4))
 
-    for index, user_id in enumerate(admin_ids, start=1):
+    admin_names = ("Helena", "Mariana Costa")
+    for index, (user_id, admin_name) in enumerate(
+        zip(admin_ids, admin_names), start=1
+    ):
         fixtures["usuarios"].append(
             _stamp(
                 f"DEMO-ADM-USER-{index:03d}",
                 {
                     "id": user_id,
-                    "nome": f"Administradora Fictícia {index}",
+                    "nome": admin_name,
                     "email": f"admin.qa{index}@callmed.test",
                     "senha": password,
                     "tipo": "admin",
@@ -88,9 +91,14 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
         )
 
     clinic_names = (
-        "Clínica Aurora Fictícia",
-        "Clínica Boreal Fictícia",
-        "Clínica Coral Fictícia",
+        "Clínica Aurora",
+        "Clínica Boreal",
+        "Clínica Coral",
+    )
+    clinic_addresses = (
+        "Rua das Acácias, 100",
+        "Avenida Boa Viagem, 1200",
+        "Rua do Pina, 340",
     )
     for index, (clinic_id, clinic_name) in enumerate(
         zip(clinic_ids, clinic_names), start=1
@@ -103,7 +111,7 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                     "nome": clinic_name,
                     "email": f"clinica.qa{index}@callmed.test",
                     "telefone": "(00) 0000-0000",
-                    "endereco": f"Rua Fictícia {index}, nº 100",
+                    "endereco": clinic_addresses[index - 1],
                     "cidade": "Recife",
                     "bairro": ("Boa Viagem", "Centro", "Pina")[index - 1],
                     "status": "ativo",
@@ -112,10 +120,10 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
         )
 
     specialties = (
-        "Cardiologia Fictícia",
-        "Clínica Geral Fictícia",
-        "Dermatologia Fictícia",
-        "Ortopedia Fictícia",
+        "Cardiologia",
+        "Clínica Geral",
+        "Dermatologia",
+        "Ortopedia",
     )
     for index, (specialty_id, specialty_name) in enumerate(
         zip(specialty_ids, specialties), start=1
@@ -132,11 +140,12 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
         )
 
     doctors = (
-        ("Dra. Carla Andrade", specialties[0], "0001", "Clínica Aurora Fictícia"),
-        ("Dr. Rafael Nunes", specialties[1], "0002", "Clínica Boreal Fictícia"),
-        ("Dra. Beatriz Rocha", specialties[2], "0003", "Clínica Coral Fictícia"),
-        ("Dr. Lucas Prado", specialties[3], "0004", "Clínica Aurora Fictícia"),
+        ("Dr. Altemar", "Clínica Geral", "0001", "Clínica Aurora"),
+        ("Dra. Luiza Ferreira", "Cardiologia", "0002", "Clínica Boreal"),
+        ("Dr. Rafael Nunes", "Dermatologia", "0003", "Clínica Coral"),
+        ("Dra. Beatriz Rocha", "Ortopedia", "0004", "Clínica Aurora"),
     )
+    doctor_specialties = tuple(specialty for _, specialty, _, _ in doctors)
     for index, (name, specialty, crm_suffix, clinic_name) in enumerate(
         doctors, start=1
     ):
@@ -175,7 +184,7 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                     "clinicaNome": clinic_name,
                     "cidade": "Recife",
                     "bairro": ("Boa Viagem", "Centro", "Pina")[(index - 1) % 3],
-                    "descricao": "Perfil fictício criado apenas para demonstração.",
+                    "descricao": "Atendimento presencial e por teleconsulta, com agenda atualizada.",
                     "telefone": "(00) 0000-0000",
                     "agenda": {
                         "duracaoConsultaMinutos": 30,
@@ -193,7 +202,7 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                                 "data": (reference_day + timedelta(days=7)).isoformat(),
                                 "inicio": "10:00",
                                 "fim": "11:00",
-                                "motivo": "Bloqueio fictício de demonstração",
+                                "motivo": "Bloqueio de agenda",
                             }
                         ],
                     },
@@ -201,7 +210,16 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
             )
         )
 
-    for index in range(1, 7):
+    patient_profiles = (
+        ("Sabrina", "1992-03-18"),
+        ("Camila Oliveira", "1988-07-05"),
+        ("Diego Santos", "1995-11-22"),
+        ("Fernanda Lima", "1990-02-14"),
+        ("Gustavo Pereira", "1985-09-30"),
+        ("Isabela Ribeiro", "1998-06-11"),
+    )
+    patient_names = tuple(name for name, _ in patient_profiles)
+    for index, (patient_name, birth_date) in enumerate(patient_profiles, start=1):
         patient_id = patient_ids[index - 1]
         user_id = patient_user_ids[index - 1]
         fixtures["usuarios"].append(
@@ -209,7 +227,7 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                 f"DEMO-PAC-USER-{index:03d}",
                 {
                     "id": user_id,
-                    "nome": f"Paciente Fictícia {index}",
+                    "nome": patient_name,
                     "email": f"paciente.qa{index}@callmed.test",
                     "senha": password,
                     "tipo": "paciente",
@@ -225,11 +243,11 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                 {
                     "id": patient_id,
                     "usuarioId": user_id,
-                    "nome": f"Paciente Fictícia {index}",
+                    "nome": patient_name,
                     "email": f"paciente.qa{index}@callmed.test",
                     "telefone": "(00) 00000-0000",
-                    "dataNascimento": "1990-01-01",
-                    "data_nascimento": "1990-01-01",
+                    "dataNascimento": birth_date,
+                    "data_nascimento": birth_date,
                     "status": "ativo",
                 },
             )
@@ -254,7 +272,7 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
         patient_index = (index - 1) % len(patient_ids)
         doctor_id = doctor_ids[doctor_index]
         patient_id = patient_ids[patient_index]
-        specialty = specialties[doctor_index]
+        specialty = doctor_specialties[doctor_index]
         appointment_date = (reference_day + timedelta(days=date_offsets[index - 1])).isoformat()
         hour = hours[(index - 1) % len(hours)]
         status = statuses[(index - 1) % len(statuses)]
@@ -267,7 +285,7 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                     "id": appointment_id,
                     "pacienteId": patient_id,
                     "paciente_id": patient_id,
-                    "pacienteNome": f"Paciente Fictícia {patient_index + 1}",
+                    "pacienteNome": patient_names[patient_index],
                     "medicoId": doctor_id,
                     "medico_id": doctor_id,
                     "medicoNome": doctors[doctor_index][0],
@@ -280,7 +298,7 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                     "slotAtivo": active,
                     "duracaoMinutos": 30,
                     "modalidade": "presencial" if index % 3 else "online",
-                    "observacoes": "Consulta fictícia de demonstração",
+                    "observacoes": "Consulta de acompanhamento",
                     "criadoEm": now,
                     "atualizadoEm": now,
                 },
@@ -317,8 +335,8 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                         "categoria": category,
                         "titulo": title,
                         "mensagem": (
-                            f"Registro fictício de demonstração referente à consulta "
-                            f"de {appointment_date} às {hour}."
+                            f"Consulta registrada na agenda para {appointment_date} "
+                            f"às {hour}."
                         ),
                         "referenciaTipo": "agendamento",
                         "referenciaId": appointment_id,
@@ -343,7 +361,7 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                     "medico_id": doctor_id,
                     "medicoId": doctor_id,
                     "data": appointment_date,
-                    "descricao": f"Histórico fictício de demonstração ({status}).",
+                    "descricao": f"Histórico de consulta ({status}).",
                     "acao": status,
                     "entidadeTipo": "agendamento",
                     "entidadeId": appointment_id,
@@ -363,7 +381,7 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                 "estado": "concluida",
                 "aguardando": None,
                 "dados": {
-                    "queixa_principal": "Dor de cabeça leve relatada como exemplo fictício.",
+                    "queixa_principal": "Dor de cabeça leve nos últimos dois dias.",
                     "categorias": ["geral"],
                     "intensidade": "leve",
                     "confirmacao_resumo": True,
@@ -376,12 +394,12 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                 "mensagens": [
                     {
                         "papel": "assistant",
-                        "conteudo": "Esta é uma conversa fictícia de demonstração.",
+                        "conteudo": "Entendi. Vou te ajudar a encontrar o profissional adequado.",
                         "criadoEm": now,
                     },
                     {
                         "papel": "user",
-                        "conteudo": "Dor de cabeça leve, apenas para teste.",
+                        "conteudo": "Dor de cabeça leve há dois dias, sem febre.",
                         "criadoEm": now,
                     },
                 ],

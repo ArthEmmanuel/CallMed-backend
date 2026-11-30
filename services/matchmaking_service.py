@@ -226,10 +226,15 @@ class MatchmakingService:
             for item in catalog
             if self._specialty_name(item)
         }
+        # O catálogo é deduplicado por nome para a busca textual, mas dois
+        # registros ativos podem compartilhar o mesmo nome (por exemplo, um
+        # legado e um importado). Todos os IDs ativos precisam continuar
+        # válidos para quem seleciona a especialidade diretamente pelo ID.
         specialties_by_id = {
             str(item.get("id")): item
-            for item in catalog
+            for item in self.repository.get_all("especialidades")
             if item.get("id") is not None
+            and normalize_text(item.get("status", "ativo")) == "ativo"
         }
         clinics = [
             item for item in self.repository.get_all("clinicas")

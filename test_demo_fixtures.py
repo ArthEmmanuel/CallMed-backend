@@ -114,7 +114,7 @@ class DemoFixturesTests(unittest.TestCase):
                 "paciente.qa1@callmed.test",
                 "/api/agendamentos",
                 lambda payload: any(
-                    "fictícia de demonstração" in str(item.get("observacoes", ""))
+                    "Consulta de acompanhamento" in str(item.get("observacoes", ""))
                     for item in payload
                 ),
             ),
@@ -122,7 +122,7 @@ class DemoFixturesTests(unittest.TestCase):
                 "medico.qa1@callmed.test",
                 "/api/notificacoes",
                 lambda payload: any(
-                    "fictício de demonstração" in str(item.get("mensagem", ""))
+                    "registrada na agenda" in str(item.get("mensagem", ""))
                     for item in payload
                 ),
             ),
