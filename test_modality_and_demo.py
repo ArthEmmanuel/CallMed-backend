@@ -310,6 +310,28 @@ class DemoDatasetTests(unittest.TestCase):
             self.assertTrue(is_explicitly_demo(m))
             self.assertFalse(is_hidden_professional(m))  # demo visível, não escondido
 
+    def test_legacy_demo_markers_remain_visible(self):
+        legacy_demo = {
+            "id": "demo-legacy-001",
+            "nome": "Profissional Exemplo",
+            "email": "profissional@demo.callmed.test",
+            "crm": "DEMO-REG-0001",
+            "especialidade": "Cardiologia",
+            "status": "ativo",
+        }
+        self.assertTrue(is_demo_professional(legacy_demo))
+        self.assertFalse(is_hidden_professional(legacy_demo))
+
+        suspicious_example = {
+            "id": "suspicious-001",
+            "nome": "Profissional Exemplo",
+            "email": "profissional@example.com",
+            "crm": "EXEMPLO-CRM",
+            "especialidade": "Cardiologia",
+            "status": "ativo",
+        }
+        self.assertTrue(is_hidden_professional(suspicious_example))
+
     def test_future_availability_no_past_no_overlap(self):
         today = date.today()
         data = build_demo_dataset(today)

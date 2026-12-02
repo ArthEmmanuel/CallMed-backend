@@ -30,5 +30,7 @@ O Playwright validou navegador real em modo headless; não houve screenshots per
 - API pública `/api/medicos`: 0 registros.
 - API pública `/api/clinicas`: 1 registro.
 - API pública `/catalogo/especialidades`: 27 registros.
-- Verificação não encontrou contradição no React, mas confirmou coleção vazia no backend publicado.
+- O banco de dados compartilhado configurado contém 9 médicos ativos.
+- Antes da correção, todos eram removidos pela heurística `is_hidden_professional`.
+- Após a correção, o endpoint local contra esse banco retorna 9 médicos, todos demonstrativos e não verificados.
 - Um verificador somente leitura foi criado em `scripts/verify_public_api.py`.

@@ -19,6 +19,18 @@ Resultado: a origem da ausência no contador foi confirmada como ausência de
 médicos elegíveis na coleção consultada pela API publicada. Não houve evidência
 de erro HTTP, contrato inválido ou renderização React nessa resposta.
 
+## Causa definitiva corrigida
+
+O banco configurado no projeto de dados contém 9 médicos ativos. Todos os
+documentos usam marcadores legados demonstrativos (`CRM DEMO-*`, e-mail demo e
+nome marcado como exemplo), mas não possuíam `isDemo`/`dataOrigin` explícitos.
+Antes da correção, `is_hidden_professional()` interpretava esses marcadores como
+suspeitos e removia os nove registros da listagem pública e do matchmaking.
+
+A correção mantém registros legados demonstrativos visíveis e identificados
+como demonstrativos, enquanto registros genéricos de exemplo sem contexto demo
+continuam ocultos.
+
 ## Rastreamento
 
 `Dashboard -> HomeOverview -> getDoctors -> /api/medicos -> public controller ->

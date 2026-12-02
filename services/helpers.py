@@ -107,12 +107,18 @@ def is_explicitly_demo(doctor):
 def is_hidden_professional(doctor):
     """Registro ocultado da busca/matchmaking.
 
-    Apenas registros suspeitos SEM marcação explícita de demo são ocultados.
-    Demo explícito (fictício transparente) permanece visível e identificado.
+    Perfis explicitamente demonstrativos e perfis legados claramente marcados
+    pelo CRM/e-mail demonstrativo permanecem visíveis e são identificados pela
+    transparência da resposta. Registros genéricos sem esse contexto continuam
+    ocultos quando parecem exemplos.
     """
     if not isinstance(doctor, dict):
         return True
     if is_explicitly_demo(doctor):
+        return False
+    crm = str(doctor.get("crm") or "").strip().casefold()
+    email = str(doctor.get("email") or "").strip().casefold()
+    if crm.startswith("demo-") or email.endswith("@demo.callmed.test"):
         return False
     return is_demo_professional(doctor)
 
