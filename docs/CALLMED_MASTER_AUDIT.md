@@ -45,6 +45,32 @@ O Mongo compartilhado configurado no projeto de dados contém 9 médicos ativos,
 nenhum marcado como demo por campos novos e todos com marcadores legados
 compatíveis com demonstração.
 
+## Auditoria Railway e Mongo concluída
+
+- Projeto: `callmed`
+- Ambiente: `production`
+- Serviço: `CallMed-backend`
+- Domínio: `callmed-backend-production-9eac826b.up.railway.app`
+- Banco identificado: `callmed`
+- Conexão Railway: confirmada por Ping.
+- Usuários: 17
+- Pacientes: 6
+- Médicos/perfis: 9
+- Médicos ativos: 9
+- Médicos com marca explícita: 0
+- Médicos demonstrativos legados: 9
+- Usuários com papel médico: 9
+- Clínicas: 1
+- Especialidades: 27
+- Agendamentos: 9
+- Preferências de usuário: 4
+- Coleção `disponibilidades`: ausente
+- Índices de agendamento ausentes no diagnóstico: nenhum
+
+O relatório é somente leitura. Nenhum seed foi necessário ou executado, pois
+os 9 profissionais elegíveis já existiam no banco e estavam sendo ocultados
+pelo filtro legado.
+
 ## Rastreamento
 
 `Dashboard -> HomeOverview -> getDoctors -> /api/medicos -> public controller ->

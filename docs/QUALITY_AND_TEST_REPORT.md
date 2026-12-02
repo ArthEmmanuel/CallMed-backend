@@ -36,3 +36,6 @@ O Playwright validou navegador real em modo headless; não houve screenshots per
 - Após o deploy publicado, `/api/medicos` passou de 0 para 9 registros.
 - Resultado testado: 186 testes backend aprovados, 18 testes frontend aprovados e build de produção aprovado.
 - Um verificador somente leitura foi criado em `scripts/verify_public_api.py`.
+- Railway: projeto `callmed`, ambiente `production`, serviço `CallMed-backend`, online.
+- Mongo via Railway: banco `callmed`, 9 médicos ativos, 9 usuários médicos, 1 clínica, 27 especialidades e 9 agendamentos.
+- Coleção `disponibilidades` ausente; diagnóstico retornou schema válido para as coleções existentes.
