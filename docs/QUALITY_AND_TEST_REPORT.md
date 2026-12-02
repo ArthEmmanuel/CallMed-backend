@@ -1,9 +1,13 @@
 # QUALITY_AND_TEST_REPORT
 
 ## Última execução (real, não declarado)
-- Backend: `python -m compileall app.py controllers services repositories models scripts config`. **`python -m unittest discover -s . -p "test_*.py"` → Ran 175, OK** (136 originais + `test_modality_and_demo` 35 + `test_seed_demo_data` 4; `test_demo_fixtures`,`test_demo_journeys`,`test_startup`,`test_backend`,Mongo). 
-- Frontend: **`npm test` → pass 18 fail 0**; **`npm run build` → ✓**; sem TS; lint-script inexistente. 
-- **Playwright** `docs/videos/recording`. (video não é o objeto desta missão; `screen.webm`.) 
+- Backend: **`python -m unittest discover -s . -p "test_*.py"` → Ran 183, OK**.
+- Verificação de sintaxe Python executada sobre os módulos principais.
+- Frontend: **`npm test` → 18 testes aprovados, 0 falhas**.
+- Frontend: **`npm run build` → build de produção aprovado**.
+- Playwright: **`npm run test:e2e` → paciente, médico, administrador, filtros, acessibilidade e responsividade aprovados**.
+- Seed: **dry-run aprovado**, plano com 30 profissionais, 10 clínicas, 16 especialidades, 84 disponibilidades futuras e 24 agendamentos demonstrativos.
+- Limite conhecido: não houve conexão efetiva com MongoDB Atlas ou banco compartilhado neste ambiente.
 - **seed 2×**; `--dry-run`. 
 
 ## Cobertura obrigatória
@@ -19,4 +23,5 @@
 não teste desativado; `callmed-django` separado; `build_demo_fixtures` legado; `test_demo_fixtures assertNotIn isDemo` (legado `build_demo_fixtures`, não `build_demo_dataset`). 
 
 ## Não executado (honesto)
-**sem `mongod`/Mongo Atlas/produção real** (persistência `InMemoryRepository`+`MongoRepository` unit+seed+reinício; **não push prod; `ENABLE_DEMO_DATA=false`**); **sem browser real/E2E screenshots neste ambiente**; sem CI workflows. 
+**Sem `mongod`/Mongo Atlas/produção real** (persistência validada com `InMemoryRepository`, mocks do `MongoRepository` e seed isolada; não houve gravação em produção).
+O Playwright validou navegador real em modo headless; não houve screenshots persistidos nem execução de CI externo.

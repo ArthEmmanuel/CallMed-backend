@@ -29,4 +29,5 @@ Filtros combinados; `_normalize_modality`; `_normalize`. `Todos/Todas`.
 `directoryLoading`,`appointmentsLoading`,`appointmentsError`,`directoryErrors`,`matchBusy`,`matchError`,`matchMessage`,`match-empty-state`,`Feedback`,`onRetry`,`directoryReloadKey`,`appointmentsReloadKey`,`empty-state`. 
 
 ## Pendência honesta
-Sem screenshot E2E-no-browser real neste ambiente; validado `npm test 18`,`npm run build`,inspeção,`Playwright` quando disponível. 
+Validado com `npm test` (18 testes), `npm run build` e `npm run test:e2e` em navegador headless.
+Responsividade foi percorrida nas larguras configuradas pelo Playwright; não houve persistência de screenshots nesta revisão.

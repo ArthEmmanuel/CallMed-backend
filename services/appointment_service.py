@@ -55,6 +55,7 @@ class AppointmentService:
 
         allowed_doctor_id = None
         allowed_patient_id = None
+        viewer_profile = None
         if role == "medico":
             doctor = next(
                 (
@@ -66,6 +67,7 @@ class AppointmentService:
             )
             if doctor is None:
                 raise ServiceError("Perfil profissional não encontrado", 404)
+            viewer_profile = doctor
             allowed_doctor_id = as_id(doctor.get("id"))
             records = [
                 record
@@ -84,6 +86,7 @@ class AppointmentService:
             )
             if patient is None:
                 raise ServiceError("Perfil de paciente não encontrado", 404)
+            viewer_profile = patient
             allowed_patient_id = as_id(patient.get("id"))
             records = [
                 record
@@ -117,6 +120,13 @@ class AppointmentService:
             "1",
             "yes",
         }
+        # Contas explicitamente demonstrativas enxergam os próprios registros
+        # fictícios na agenda; cada evento continua marcado como DEMO na UI.
+        # Isso evita o dashboard contar consultas que a agenda esconde.
+        if role in {"paciente", "medico"} and (
+            is_explicitly_demo(actor) or is_explicitly_demo(viewer_profile)
+        ):
+            include_demo = True
 
         doctors_by_id = {
             str(as_id(item.get("id"))): item

@@ -2,6 +2,8 @@
 
 Legenda: ✅ Corrigido e testado | 🔎 Implementado, não validado | 🟡 Parcial | 🚫 Bloqueado externo | ❌ Não resolvido
 
+Resultado atual: 183 testes backend, 18 testes frontend, build de produção e Playwright completos aprovados.
+
 | Funcionalidade | Antes | Depois | Estado | Evidência |
 |---|---|---|---|---|
 | Cadastro paciente/médico/clínica | existente | preservado + `_normalize_doctor_updates`,`_validate_*`,`modalidades` | ✅ | test_backend |

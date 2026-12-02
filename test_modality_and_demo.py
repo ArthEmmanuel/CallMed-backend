@@ -337,6 +337,38 @@ class DemoDatasetTests(unittest.TestCase):
         self.assertTrue(all(r["isDemo"] for r in res["recomendacoes"]))
         self.assertTrue(all(not r["verificado"] for r in res["recomendacoes"]))
 
+    def test_demo_account_sees_own_demo_appointments_in_calendar(self):
+        repo = InMemoryRepository()
+        data = build_demo_dataset()
+        for coll, records in data.items():
+            repo.collections.setdefault(coll, []).extend(records)
+        demo_user = {
+            "id": "demo-pac-user",
+            "nome": "Ana Demonstrativa",
+            "tipo": "paciente",
+            "isDemo": True,
+        }
+        repo.collections["usuarios"] = [demo_user]
+        repo.collections["pacientes"] = [
+            {
+                "id": "demo-paciente-001",
+                "usuarioId": "demo-pac-user",
+                "nome": "Paciente Demonstrativo",
+                "isDemo": True,
+            }
+        ]
+        today = date.today()
+        result = AppointmentService(repo).get_calendar(
+            demo_user,
+            {
+                "dataInicial": today.isoformat(),
+                "dataFinal": (today + timedelta(days=30)).isoformat(),
+            },
+        )
+        self.assertTrue(result["eventos"])
+        self.assertTrue(all(item["isDemo"] for item in result["eventos"]))
+        self.assertEqual(result["resumo"]["demonstracao"], len(result["eventos"]))
+
     def test_deterministic(self):
         a = build_demo_dataset(date(2026, 1, 1))
         b = build_demo_dataset(date(2026, 1, 1))

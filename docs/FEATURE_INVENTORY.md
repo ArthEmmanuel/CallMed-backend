@@ -3,6 +3,13 @@
 Stack reais verificados (não presumidos): **`CallMed-backend` Flask 3 + PyMongo (`MongoRepository`) + `InMemoryRepository` teste**; **`Callmed-react` React 19 + Vite + Expo**; **`CallMed-Banco-de-dados`** conexão Mongo legada + `disponibilidades`; `callmed-django/Arthur` Django isolado não ativo. 
 Contrato `React→apiRequest→/json→controller→service→repository→Mongo→json`. `token_required`. `CORS`. 
 
+## Resultado da revisão atual
+- `GET /api/medicos` e `GET /api/clinicas` foram tornados endpoints públicos somente para leitura.
+- Os diretórios filtram médicos e clínicas pelo status ativo, preservando a criação administrativa protegida.
+- Busca tradicional aceita consulta sem filtros e devolve profissionais ativos elegíveis.
+- Foram aprovados 183 testes backend, 18 testes frontend, o build de produção e o Playwright completo.
+- Persistência no MongoDB compartilhado não foi afirmada nem executada; essa etapa permanece externa.
+
 | Funcionalidade | Onde | Dados | Estado | Testes |
 |---|---|---|---|---|
 | Auth login/registro | `auth_service`,`user_service`,`user_routes`,`AuthScreen` | `usuarios` | ok | test_backend,e2e |

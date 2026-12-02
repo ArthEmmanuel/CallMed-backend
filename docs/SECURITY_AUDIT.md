@@ -12,6 +12,12 @@
 ## CORS/LGPD
 `CORS_ORIGINS`,`sanitize`,`_apply`,`_authorize`,`get_calendar role`,`pacienteNome`,`_validated_crm`,`_public_profile` allowed,**sem dado médico sensível em URL/log/erro**,**sem dado pessoal real**,`_scenario`. 
 
+## Resultado da revisão atual
+- Endpoints públicos de médicos e clínicas permitem diretório público, mas continuam retornando somente registros ativos.
+- Criação e alteração de clínicas permanecem protegidas por autenticação e autorização administrativa.
+- Nenhum arquivo `.env`, dump ou credencial foi incluído nos commits desta missão.
+- `.gitignore` protege `.env`, `.env.*`, caches, ambientes virtuais e diretórios de build.
+
 ## `is_demo_professional` vs `_emit`... 
 `is_demo_professional` `isDemo`+`origem`+`dataOrigin`+`crm`...`@example`,`is_explicitly_demo`,`is_hidden`. `_emit`... `isDemo`. 
 

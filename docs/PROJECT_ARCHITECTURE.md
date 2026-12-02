@@ -28,3 +28,7 @@ aditiva; `min-width:0`,`overflow-wrap`,`max-width`,`overflow-x`,`@media`,`flex`,
 
 ## Segurança
 `.env`,`is_demo` não verificado,`_apply_updates` protected,`sanitize_user`,`_authorize`,`production` seed-block, sem `force`/`reset --hard`/`clean`,`.gitignore`. 
+
+## Correção de integração atual
+Os diretórios públicos agora estão separados da escrita: `GET /api/medicos` e `GET /api/clinicas` não exigem token, enquanto criação e administração continuam protegidas.
+O matchmaking tradicional não exige filtros obrigatórios e a busca vazia devolve profissionais ativos elegíveis.

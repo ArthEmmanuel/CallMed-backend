@@ -27,7 +27,8 @@ Relacionamentos `_scenario`,`_linked_clinic_ids`,`_apply_updates` `_sync_doctor_
 **Segurança**: `_get_patient`,`owns_profile`,`is_admin`,`token`,`_load_triage`,`_authorize`,`_normalize`,`_emit`,`_validated_crm`,`is_demo`não verificado. 
 
 ## Testes
-175 + scenarios + `test_modality_and_demo` + `test_seed_demo_data` + `test_demo_*`. **Cenário A cardio-presencial-Recife→1 `_scenario_align`, B derma-online→2, C pediatra-presencial-Olinda→1, D→0, E...** 
+183 testes aprovados no conjunto completo, incluindo modalidades, seed, filtros, agendamentos e jornadas demonstrativas.
+O Playwright completo passou pelos fluxos web isolados de login, matchmaking, acessibilidade e responsividade.
 
 ## Limitações
 sem mongod/MongoAtlas real; `_scenario_align` não inventa; `agendamentos` seeded não sobrepoem (horário distinto) + `_scheduled_slots`+`is_slot_available`; não medido N+1 prod; `_get_patient`. 

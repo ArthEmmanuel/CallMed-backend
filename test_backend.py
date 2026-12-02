@@ -246,6 +246,64 @@ class BackendTests(unittest.TestCase):
             f"Bearer {login.get_json()['token']}"
         )
 
+    def test_public_directory_lists_active_doctors_and_clinics_without_token(self):
+        public_client = self.app.test_client()
+        self.repository.insert(
+            "clinicas",
+            {
+                "id": "clinic-active",
+                "nome": "Clínica Ativa",
+                "status": "ativo",
+            },
+        )
+        self.repository.insert(
+            "clinicas",
+            {
+                "id": "clinic-inactive",
+                "nome": "Clínica Inativa",
+                "status": "inativo",
+            },
+        )
+        self.repository.insert(
+            "medicos",
+            {
+                "id": "doctor-inactive",
+                "nome": "Dra. Inativa",
+                "especialidade": "Cardiologia",
+                "status": "inativo",
+            },
+        )
+
+        doctors = public_client.get("/api/medicos")
+        clinics = public_client.get("/api/clinicas")
+
+        self.assertEqual(doctors.status_code, 200)
+        self.assertTrue(doctors.get_json())
+        self.assertNotIn(
+            "doctor-inactive",
+            [item["id"] for item in doctors.get_json()],
+        )
+        self.assertEqual(clinics.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in clinics.get_json()],
+            ["clinic-active"],
+        )
+
+    def test_traditional_matchmaking_without_filters_returns_active_doctors(self):
+        result = self.client.post(
+            "/api/matchmaking",
+            json={
+                "modo": "busca_tradicional",
+                "pacienteId": 3,
+                "pagina": 1,
+                "porPagina": 20,
+            },
+        )
+
+        self.assertEqual(result.status_code, 200, result.get_data(as_text=True))
+        payload = result.get_json()
+        self.assertGreater(len(payload["recomendacoes"]), 0)
+
     def create_pending_triage(
         self,
         complaint="estou com palpitacoes desde ontem",
@@ -1065,6 +1123,33 @@ class BackendTests(unittest.TestCase):
                 for item in patient_calendar.get_json()["eventos"]
             )
         )
+
+    def test_string_appointment_id_supports_read_and_update(self):
+        """IDs de agendamento no Mongo podem ser strings, não apenas inteiros."""
+        future_date = (date.today() + timedelta(days=1)).isoformat()
+        self.repository.insert(
+            "agendamentos",
+            {
+                "id": "demo-agd-route-test",
+                "pacienteId": 3,
+                "medicoId": 2,
+                "data": future_date,
+                "hora": "10:00",
+                "status": "pendente_confirmacao",
+                "modalidade": "PRESENCIAL",
+            },
+        )
+
+        fetched = self.client.get("/api/agendamentos/demo-agd-route-test")
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(fetched.get_json()["id"], "demo-agd-route-test")
+
+        updated = self.client.put(
+            "/api/agendamentos/demo-agd-route-test",
+            json={"status": "confirmado"},
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.get_json()["status"], "confirmado")
 
     def test_doctor_can_block_calendar_and_it_is_visible(self):
         future_date = (date.today() + timedelta(days=30)).isoformat()
@@ -3162,7 +3247,7 @@ class BackendTests(unittest.TestCase):
 
     def test_authenticated_users_can_list_clinics_but_only_admins_can_create(self):
         anonymous = self.app.test_client()
-        self.assertEqual(anonymous.get("/api/clinicas").status_code, 401)
+        self.assertEqual(anonymous.get("/api/clinicas").status_code, 200)
 
         patient = self.app.test_client()
         login = patient.post(

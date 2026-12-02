@@ -12,7 +12,9 @@
 `STATUS_META`,`_normalize_modality`,`status`,`specialty`,`modality`,`is_demo`,`include_demo`,`isDemo`,`_emit`,`role`,`pacienteNome`,`triagem`,`_enriched`,`_is_demo`. `reagendado`,`concluido`,`cancelado`,`recusado`,`reagendadas...`,`block`. 
 
 ## Achados
-`_schedule_entries` `clinicaId`...; `user_service._parse_id` string; **`_emit`... test_demo `dataOrigin`+`isDemo`...** ; honesto sem Mongo/browser. 
+`_schedule_entries` resolve a clínica efetiva; `_parse_id` aceita identificadores numéricos e strings.
+Atualizações preservam o ID original do agendamento em vez de substituir o registro pela versão textual da rota.
+A jornada de confirmação demonstrativa cria e recupera a notificação correspondente ao paciente.
 
 ## `_emit_appointment_notifications`
 interno; **sem externo; `isDemo` skip; demo `is_demo`; `_emit`.** 

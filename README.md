@@ -876,7 +876,7 @@ python scripts/seed_demo_data.py --verify
 `.env`,`.gitignore`,`token_required`,`_authorize`,`sanitize`,`_apply`,`crm` strip,`_is_real`,**demo não verificado**,**sem real-notif**,`_emit`,`production`,`no force/reset/clean`,`no secret`. 
 
 ### Testes
-`python -m unittest discover -s . -p "test_*.py"` (175 OK); `npm test` (18 OK); `npm run build`. docs `FEATURE_INVENTORY`,`PROJECT_ARCHITECTURE`,`UX_UI_AUDIT`,`QUALITY_AND_TEST_REPORT`,`SECURITY_AUDIT`,`APPOINTMENTS_AUDIT`,`MATCHMAKING_DATA_AUDIT`,`FUNCTIONALITY_PRESERVATION_MATRIX`,`modalidades_e_matchmaking`,`dados_ficticios`. 
+`python -m unittest discover -s . -p "test_*.py"` (183 OK); `npm test` (18 OK); `npm run build`; `npm run test:e2e` (Playwright completo aprovado). docs `FEATURE_INVENTORY`,`PROJECT_ARCHITECTURE`,`UX_UI_AUDIT`,`QUALITY_AND_TEST_REPORT`,`SECURITY_AUDIT`,`APPOINTMENTS_AUDIT`,`MATCHMAKING_DATA_AUDIT`,`FUNCTIONALITY_PRESERVATION_MATRIX`,`modalidades_e_matchmaking`,`dados_ficticios`.
 
 ### Git
 `origin ArthEmmanuel/CallMed-backend`,`origin ArthEmmanuel/Callmed-react`,`origin Iury-Gabriel1/CallMed-Banco-de-dados`,`main`. `git fetch`,`no force`,`no reset --hard`,`no clean`,`no drop`,`no reset`. 
