@@ -7,9 +7,15 @@ def create_directory_blueprint(controller):
     blueprint = Blueprint("directory", __name__)
     blueprint.add_url_rule(
         "/api/medicos",
+        "public_doctors_collection",
+        controller.public_doctors_collection,
+        methods=["GET"],
+    )
+    blueprint.add_url_rule(
+        "/api/medicos",
         "doctors_collection",
         token_required(controller.doctors_collection),
-        methods=["GET", "POST"],
+        methods=["POST"],
     )
     blueprint.add_url_rule(
         "/api/medicos/<string:doctor_id>",
@@ -43,8 +49,8 @@ def create_directory_blueprint(controller):
     )
     blueprint.add_url_rule(
         "/api/clinicas",
-        "clinics_collection",
-        token_required(controller.clinics_collection),
+        "public_clinics_collection",
+        controller.public_clinics_collection,
         methods=["GET"],
     )
     blueprint.add_url_rule(

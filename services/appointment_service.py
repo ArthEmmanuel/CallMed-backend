@@ -1037,7 +1037,7 @@ class AppointmentService:
                 raise ServiceError("Agendamento não encontrado", 404)
             if existing is not None:
                 self._authorize_appointment(existing, actor)
-                appointment = {**existing, **appointment, "id": appointment_id}
+                appointment = {**existing, **appointment, "id": existing.get("id")}
 
         patient_id = as_id(
             appointment.get("pacienteId", appointment.get("paciente_id"))

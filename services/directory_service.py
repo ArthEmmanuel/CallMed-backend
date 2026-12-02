@@ -48,26 +48,34 @@ class DirectoryService:
         if collection == "pacientes" and not is_admin(actor):
             raise ServiceError("Acesso não autorizado", 403)
         records = self.repository.get_all(collection)
-        if collection != "medicos" or is_admin(actor):
+        if is_admin(actor):
             return records
-        public_records = [
-            item
-            for item in deduplicate_demo_doctors(records)
-            if str(item.get("status", "")).strip().casefold() == "ativo"
-        ]
-        for item in public_records:
-            # Profissional demonstrativo continua identificado e nunca verificado.
-            item.setdefault("isDemo", is_demo_professional(item))
-            item["verificado"] = bool(
-                item.get("crmValidado") is True
-                or str(item.get("validacaoCrm", "")).strip().casefold() == "validado"
-            ) and not is_demo_professional(item)
-            if not (
-                item.get("crmValidado") is True
-                or str(item.get("validacaoCrm", "")).strip().casefold() == "validado"
-            ):
-                item.pop("crm", None)
-        return public_records
+        if collection == "medicos":
+            public_records = [
+                item
+                for item in deduplicate_demo_doctors(records)
+                if str(item.get("status", "")).strip().casefold() == "ativo"
+            ]
+            for item in public_records:
+                # Profissional demonstrativo continua identificado e nunca verificado.
+                item.setdefault("isDemo", is_demo_professional(item))
+                item["verificado"] = bool(
+                    item.get("crmValidado") is True
+                    or str(item.get("validacaoCrm", "")).strip().casefold() == "validado"
+                ) and not is_demo_professional(item)
+                if not (
+                    item.get("crmValidado") is True
+                    or str(item.get("validacaoCrm", "")).strip().casefold() == "validado"
+                ):
+                    item.pop("crm", None)
+            return public_records
+        if collection == "clinicas":
+            return [
+                item
+                for item in records
+                if str(item.get("status", "ativo")).strip().casefold() == "ativo"
+            ]
+        return records
 
     def list_active_specialties(self):
         result = []

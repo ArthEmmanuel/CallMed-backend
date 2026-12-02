@@ -137,6 +137,9 @@ class ApiController:
         )
         return jsonify(record), status
 
+    def public_doctors_collection(self):
+        return jsonify(self.directory.list_records("medicos", {}))
+
     def patients_collection(self):
         if request.method == "GET":
             return jsonify(
@@ -226,6 +229,9 @@ class ApiController:
             "clinicas", self._payload(), g.authenticated_user
         )
         return jsonify(clinic), status
+
+    def public_clinics_collection(self):
+        return jsonify(self.directory.list_records("clinicas", {}))
 
     def clinic_by_id(self, clinic_id):
         actor = g.authenticated_user
@@ -558,27 +564,6 @@ class ApiController:
             "generoObrigatorio",
             payload.get("genero_obrigatorio", False),
         )
-        if not any(
-            (
-                need or payload.get("q"),
-                doctor_name,
-                clinic,
-                clinic_id,
-                location,
-                modality,
-                period,
-                neighborhood,
-                gender_preference,
-                latitude,
-                longitude,
-                radius_km,
-                payload.get("data", payload.get("available_date")),
-                payload.get("especialidade", payload.get("specialty")),
-                triage_id,
-            )
-        ):
-            return jsonify({"erro": "Informe médico, especialidade, clínica ou localização"}), 400
-
         symptoms = payload.get("sintomas", payload.get("sintoma", []))
         result = self.matchmaking.build_response(
             patient_id,

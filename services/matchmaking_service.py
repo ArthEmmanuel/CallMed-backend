@@ -246,29 +246,6 @@ class MatchmakingService:
                     "A busca tradicional aceita profissional, especialidade, clínica ou localização. Para relatar sintomas, inicie a pré-triagem.",
                     400,
                 )
-            if not any(
-                str(value or "").strip()
-                for value in (
-                    specialty,
-                    doctor_name,
-                    clinic,
-                    clinic_id,
-                    location,
-                    modality,
-                    period,
-                    date,
-                    neighborhood,
-                    gender_preference,
-                    latitude,
-                    longitude,
-                    radius_km,
-                )
-            ):
-                raise ServiceError(
-                    "Informe médico, especialidade, clínica ou localização para pesquisar",
-                    400,
-                )
-
         # Modalidade canônica: PRESENCIAL / ONLINE / nenhuma (todas).
         if modality is not None and str(modality).strip():
             modality = _normalize_modality_filter(modality)
