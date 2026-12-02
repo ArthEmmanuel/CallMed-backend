@@ -31,6 +31,20 @@ A correção mantém registros legados demonstrativos visíveis e identificados
 como demonstrativos, enquanto registros genéricos de exemplo sem contexto demo
 continuam ocultos.
 
+## Resultado pós-deploy
+
+Após o commit `0af7ac2` ser publicado no GitHub e o Railway atualizar o serviço:
+
+- `/api/medicos`: HTTP 200 com 9 registros.
+- `/api/clinicas`: HTTP 200 com 1 registro.
+- `/api/catalogo/especialidades`: HTTP 200 com 27 registros.
+- Os 9 médicos publicados são marcados como demonstrativos.
+- Nenhum dos 9 é publicado como verificado.
+
+O Mongo compartilhado configurado no projeto de dados contém 9 médicos ativos,
+nenhum marcado como demo por campos novos e todos com marcadores legados
+compatíveis com demonstração.
+
 ## Rastreamento
 
 `Dashboard -> HomeOverview -> getDoctors -> /api/medicos -> public controller ->

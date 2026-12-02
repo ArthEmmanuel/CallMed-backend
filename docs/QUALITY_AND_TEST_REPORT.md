@@ -33,4 +33,6 @@ O Playwright validou navegador real em modo headless; não houve screenshots per
 - O banco de dados compartilhado configurado contém 9 médicos ativos.
 - Antes da correção, todos eram removidos pela heurística `is_hidden_professional`.
 - Após a correção, o endpoint local contra esse banco retorna 9 médicos, todos demonstrativos e não verificados.
+- Após o deploy publicado, `/api/medicos` passou de 0 para 9 registros.
+- Resultado testado: 186 testes backend aprovados, 18 testes frontend aprovados e build de produção aprovado.
 - Um verificador somente leitura foi criado em `scripts/verify_public_api.py`.
