@@ -50,6 +50,15 @@ class DemoFixturesTests(unittest.TestCase):
         for doctor in first["medicos"]:
             self.assertIn(doctor["usuarioId"], user_ids)
             self.assertIn(doctor["clinicaId"], clinic_ids)
+            self.assertTrue(doctor["modalidades"])
+            self.assertEqual(doctor["modalidade"], doctor["modalidades"])
+        modality_sets = {
+            tuple(sorted(doctor["modalidades"]))
+            for doctor in first["medicos"]
+        }
+        self.assertIn(("ONLINE",), modality_sets)
+        self.assertIn(("PRESENCIAL",), modality_sets)
+        self.assertIn(("ONLINE", "PRESENCIAL"), modality_sets)
         for appointment in first["agendamentos"]:
             self.assertIn(appointment["pacienteId"], patient_ids)
             self.assertIn(appointment["medicoId"], doctor_ids)

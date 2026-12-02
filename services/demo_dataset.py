@@ -39,6 +39,8 @@ DEMO_COLLECTIONS = (
     "clinicas",
     "medicos",
     "disponibilidades",
+    "agendamentos",
+    "notificacoes",
 )
 
 # --------------------------------------------------------------------------
@@ -405,6 +407,82 @@ def build_demo_dataset(today: date | None = None) -> dict[str, list[dict]]:
                     })
                 )
 
+
+    # ---- Agendamentos demonstrativos (20+; fictícios; sem notificação real) ----
+    statuses = ["pendente_confirmacao", "confirmado", "reagendado", "concluido", "cancelado"]
+    paciente_demo = "demo-paciente-001"
+    appt_n = 0
+    for k in range(24):
+        prof = fixtures["medicos"][k % len(fixtures["medicos"])] if fixtures["medicos"] else None
+        if prof is None:
+            break
+        appt_n += 1
+        mods = prof["modalidades"]
+        modality = mods[appt_n % len(mods)]
+        linked = prof["clinicaIds"]
+        clinic_id = None
+        if modality == PRESENCIAL:
+            clinic_id = linked[0] if linked else None
+        if appt_n % 3 == 0:
+            d = reference - timedelta(days=appt_n + 1)
+            status = "concluido" if appt_n % 2 else "cancelado"
+        else:
+            d = reference + timedelta(days=appt_n)
+            status = statuses[appt_n % len(statuses)]
+            if d <= reference:
+                d = reference + timedelta(days=1)
+        if d == reference:
+            d = reference + timedelta(days=1)
+        hour = ["09:00", "10:30", "14:00", "15:30"][appt_n % 4]
+        appointment_id = f"demo-agd-{appt_n:03d}"
+        code = f"DEMO-AGD-{appt_n:03d}"
+        fixtures["agendamentos"].append(
+            _stamp(code, {
+                "id": appointment_id,
+                "pacienteId": paciente_demo,
+                "paciente_id": paciente_demo,
+                "pacienteNome": "Paciente Demonstrativo",
+                "medicoId": prof["id"],
+                "medico_id": prof["id"],
+                "medicoNome": prof["nome"],
+                "medicoEspecialidade": prof["especialidade"],
+                "clinicaId": clinic_id,
+                "clinica_id": clinic_id,
+                "data": d.isoformat(),
+                "hora": hour,
+                "horario": hour,
+                "status": status,
+                "slotAtivo": status in ("pendente_confirmacao", "confirmado", "reagendado"),
+                "duracaoMinutos": 30,
+                "modalidade": modality,
+                "especialidade": prof["especialidade"],
+                "observacoes": "Consulta demonstrativa fictícia; sem atendimento real.",
+                "isDemo": True,
+                "is_demo": True,
+                "dataOrigin": "demo",
+                "origem": "demo",
+                "demonstrativo": True,
+            })
+        )
+        fixtures["notificacoes"].append(
+            _stamp(f"DEMO-NOT-{appt_n:03d}", {
+                "id": f"demo-not-{appt_n:03d}",
+                "usuarioId": paciente_demo,
+                "tipo": "agendamento",
+                "categoria": "agendamento",
+                "titulo": "Consulta demonstrativa",
+                "mensagem": f"Consulta fictícia {appointment_id} ({modality}) - sem notificação real.",
+                "referenciaTipo": "agendamento",
+                "referenciaId": appointment_id,
+                "lida": appt_n % 2 == 0,
+                "lidaEm": None,
+                "isDemo": True,
+                "is_demo": True,
+                "dataOrigin": "demo",
+                "origem": "demo",
+            })
+        )
+
     return fixtures
 
 
@@ -439,4 +517,5 @@ def counts(today: date | None = None) -> dict[str, int]:
         "grades_disponibilidade": schedules,
         "combinacoes_profissional_clinica": combos,
         "disponibilidades_futuras": len(data["disponibilidades"]),
+        "agendamentos_demonstrativos": len(data["agendamentos"]),
     }

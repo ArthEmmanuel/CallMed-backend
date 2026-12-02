@@ -151,6 +151,12 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
     ):
         doctor_id = doctor_ids[index - 1]
         user_id = doctor_user_ids[index - 1]
+        modalities = (
+            ["PRESENCIAL", "ONLINE"]
+            if index in (1, 4)
+            else ["ONLINE"] if index == 3
+            else ["PRESENCIAL"]
+        )
         fixtures["usuarios"].append(
             _stamp(
                 f"DEMO-MED-USER-{index:03d}",
@@ -176,6 +182,8 @@ def build_demo_fixtures(today: date | None = None) -> dict[str, list[dict]]:
                     "email": f"medico.qa{index}@callmed.test",
                     "especialidade": specialty,
                     "especialidades": [specialty],
+                    "modalidades": modalities,
+                    "modalidade": modalities,
                     "crm": f"CRM-PE-{crm_suffix}",
                     "crmValidado": False,
                     "status": "ativo",

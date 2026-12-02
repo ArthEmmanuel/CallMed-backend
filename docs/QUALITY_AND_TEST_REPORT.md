@@ -1,0 +1,22 @@
+# QUALITY_AND_TEST_REPORT
+
+## Última execução (real, não declarado)
+- Backend: `python -m compileall app.py controllers services repositories models scripts config`. **`python -m unittest discover -s . -p "test_*.py"` → Ran 175, OK** (136 originais + `test_modality_and_demo` 35 + `test_seed_demo_data` 4; `test_demo_fixtures`,`test_demo_journeys`,`test_startup`,`test_backend`,Mongo). 
+- Frontend: **`npm test` → pass 18 fail 0**; **`npm run build` → ✓**; sem TS; lint-script inexistente. 
+- **Playwright** `docs/videos/recording`. (video não é o objeto desta missão; `screen.webm`.) 
+- **seed 2×**; `--dry-run`. 
+
+## Cobertura obrigatória
+**Demo**: contagens `counts()` 30/10/16/53/33/84+24 agendamentos+notif; `is_demo`; idempotência; `_is_real`; `not overwrite real`. 
+**Matchmaking**: A/B/C/D/E + scenarios; `modalidade`; `_compatibility`; `pontuacao/criterios/nota`; `_validated_specialty_name`; `Especialidade Inventada→404`; `modality inválida→400`; inactive; no fabricate; paginação; `sort`; `_scenario`. 
+**Modalidades**: `ModalityCanonicalization`,`ProfessionalModalityPersistence`,`MatchmakingModality`,`SchedulingModality`; `test_demo_dataset`. 
+**Agendamento**: `_slot_context`,`_scheduled_slots`,`_schedule_entries`,`_validate_agenda`,`_validate_agenda_preserves_appointments`,`_linked_clinic_ids`,`_doctor_offers`,`_slot_lock_keys`,`DuplicateKeyError`,`_authorize`,`reschedule`,`status`,`cancel`,`concluir`,`_validate_date_and_time`,`is_slot_available`,`_is_blocked`,`clientRequestId`,`isDemo`. `400/409/404`. 
+**Consultas**: `get_calendar`,`STATUS_META`,`modality`,`status`,`_normalize`,`_emit`,`save_block`,`delete_block`,`include_demo`,`isDemo`. 
+**Dashboard**: `directoryLoading→…`,`error→—`,not0,`doctors.length`,`clinics.length`,`specialties.length`,`appointments.length`,`greetingName`,`_dedup`,`isDemo` counts,`no hardcode`,`CSS`,`@media`. 
+**Segurança**: `token_required`,`_authorize`,`is_admin`,`owns_profile`,`sanitize_user`,`_apply_updates`,`_is_real`,`.env`,`DEMO`,`_emit skip`,`production`. 
+
+## Regressão
+não teste desativado; `callmed-django` separado; `build_demo_fixtures` legado; `test_demo_fixtures assertNotIn isDemo` (legado `build_demo_fixtures`, não `build_demo_dataset`). 
+
+## Não executado (honesto)
+**sem `mongod`/Mongo Atlas/produção real** (persistência `InMemoryRepository`+`MongoRepository` unit+seed+reinício; **não push prod; `ENABLE_DEMO_DATA=false`**); **sem browser real/E2E screenshots neste ambiente**; sem CI workflows. 

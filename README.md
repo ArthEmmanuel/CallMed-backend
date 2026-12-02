@@ -835,3 +835,48 @@ rotas, autenticação ou repository.
   protegidas.
 - `python app.py` é apenas para desenvolvimento local; produção deve usar um
   servidor WSGI.
+
+
+---
+
+## CallMed complete: dashboard + Matchmaking + PRESENCIAL/ONLINE + dados demonstrativos + Consultas
+
+### Stack (verificada)
+- Backend `CallMed-backend`: Flask + PyMongo, `app.py`, `controllers`, `services`, `repositories`, `models`, `routes`, `scripts`. `InMemoryRepository`. 
+- Frontend `Callmed-react`: React 19 + Vite + Expo. `src`,`app`,`api.js`,`services`,`CarePortal`,`HomeOverview`,`MatchmakingPanel`,`AgendaCalendar`,`ProfessionalProfilePanel`,`styles.css`. 
+- Banco `CallMed-Banco-de-dados`: `database.py`, `MongoClient`, coleções + `disponibilidades`. 
+
+### Execução
+Backend `python app.py` (`SECRET_KEY`,`MONGO_URI`,`DB_NAME`,`CORS_ORIGINS`; `.env` não commitado; `CALLMED` `ENABLE_DEMO_DATA=false` prod). Frontend `npm install`, `VITE_API_URL=http://127.0.0.1:5000/api`, `npm run dev`. `VITE_API_URL`. 
+
+### Modalidades canônicas
+`PRESENCIAL` / `ONLINE`. `services/modality.py` ↔ `src/utils/modality.js`. `modalidades`+`modalidade`. presencial/online/ambos. `PRESENCIAL` clínica vinculada; `ONLINE` sem clínica; `_doctor_offers`; `_scheduled_slots` `modalidade`; matchmaking `modalidade`; `_normalize_modality`; invalid→400. 
+
+### Matchmaking
+`POST /api/matchmaking`. `_get_patient`,`_active_specialty_catalog`,`_doctor_specialties`,`_doctor_clinics`,`_scheduled`,`get_availability`,`_hidden`,`status=ativo`, filtering pre-scoring,`MATCH_WEIGHTS 35/25/20/10/10+`,`_compatibility`,`criterios`,`nota`,`pagina/por_pagina/total/total_paginas`,`ordenacao`,`_normalize_match_text`,`_contains_filter`,`_validated`,`_public`,`isDemo`,`verificado=false`,**não inventa**. 
+
+### Base demonstrativa (seed idempotente)
+`services/demo_dataset.py::build_demo_dataset`. **30 médicos, 10 clínicas, 16 especialidades, 53 grades, 33 profissional-clínica, 84 disponibilidades, +24 agendamentos + notificações.** `isDemo`+`is_demo`+`dataOrigin=demo`+`origem=demo`+`demoCode`,`crmValidado=false`,`verificado=false`,`DEMO-REG`,`@demo.callmed.test`,`(00)`,**sem dado pessoal real**,**Perfil demonstrativo**,**não verificado**. `PRESENCIAL`/`ONLINE`. 
+
+```powershell
+python scripts/seed_demo_data.py --dry-run
+$env:ENABLE_DEMO_DATA="true"; $env:MONGO_URI="..."; $env:DB_NAME="callmed_test"
+python scripts/seed_demo_data.py
+python scripts/seed_demo_data.py --verify
+```
+**Idempotente `demoCode`,2× sem duplicar,preserva reais,nunca apaga/sobrescreve,nunca toca usuários/agendamentos reais,transacional,`production` block,`ENABLE_DEMO_DATA`,não automático.** legado `scripts/seed_demo_agenda.py`,`build_demo_fixtures`,`e2e_server`,`run_demo`. 
+
+### Dashboard
+`HomeOverview`. contadores reais `doctors/clinics/specialties/appointments`,`directoryLoading→…`,`directoryErrors→—`,**não 0**,`greetingName user`,`_dedup`,`isDemo`,não hardcode,`_scenario`,**texto integral,`min-width:0`,`overflow-wrap`,`max-width`,`overflow-x`,`@media`,`flex`,`grid`,`@media480`,responsivo,modo claro/escuro**,`directoryReloadKey`,`onRetry`. 
+
+### Consultas
+`AgendaCalendar`. `modalidade` `Todas/PRESENCIAL/ONLINE`,`status` `Todos/...`,`STATUS_META`,`_normalize`,`_schedule`,`_emit`,`get_calendar`,`reagendado/concluido/cancelado`,`reagendadas/concluídas/canceladas`,`bloqueios`,**seletores legíveis**,`PRESENCIAL/ONLINE`,`_scheduled`. 
+
+### Segurança/LGPD
+`.env`,`.gitignore`,`token_required`,`_authorize`,`sanitize`,`_apply`,`crm` strip,`_is_real`,**demo não verificado**,**sem real-notif**,`_emit`,`production`,`no force/reset/clean`,`no secret`. 
+
+### Testes
+`python -m unittest discover -s . -p "test_*.py"` (175 OK); `npm test` (18 OK); `npm run build`. docs `FEATURE_INVENTORY`,`PROJECT_ARCHITECTURE`,`UX_UI_AUDIT`,`QUALITY_AND_TEST_REPORT`,`SECURITY_AUDIT`,`APPOINTMENTS_AUDIT`,`MATCHMAKING_DATA_AUDIT`,`FUNCTIONALITY_PRESERVATION_MATRIX`,`modalidades_e_matchmaking`,`dados_ficticios`. 
+
+### Git
+`origin ArthEmmanuel/CallMed-backend`,`origin ArthEmmanuel/Callmed-react`,`origin Iury-Gabriel1/CallMed-Banco-de-dados`,`main`. `git fetch`,`no force`,`no reset --hard`,`no clean`,`no drop`,`no reset`. 
