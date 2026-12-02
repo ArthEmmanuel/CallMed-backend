@@ -1,0 +1,52 @@
+# CALLMED MASTER AUDIT
+
+## Incidente revisado
+
+A captura de 2 de dezembro de 2026 mostra `Profissionais: 0`, `Clínicas: 1`,
+`Especialidades: 27` e `Minhas consultas: 7`.
+
+## Evidência de produção
+
+Somente leitura em `https://callmed-backend-production-9eac826b.up.railway.app/api`:
+
+- `/api/health`: HTTP 200.
+- `/api/healthz`: HTTP 200.
+- `/api/medicos`: HTTP 200 com array vazio.
+- `/api/clinicas`: HTTP 200 com 1 registro ativo.
+- `/api/catalogo/especialidades`: HTTP 200 com 27 registros ativos.
+
+Resultado: a origem da ausência no contador foi confirmada como ausência de
+médicos elegíveis na coleção consultada pela API publicada. Não houve evidência
+de erro HTTP, contrato inválido ou renderização React nessa resposta.
+
+## Rastreamento
+
+`Dashboard -> HomeOverview -> getDoctors -> /api/medicos -> public controller ->
+DirectoryService -> MongoRepository -> collection medicos -> JSON [] ->
+doctors.length -> 0`.
+
+O filtro adicional exige `status=ativo` e deduplicação demonstrativa. Ele não
+cria ou substitui registros. O zero apresentado é compatível com uma coleção
+real vazia ou sem registros ativos elegíveis.
+
+## Correções executáveis
+
+- Diretórios públicos separados das operações administrativas.
+- Médicos públicos filtrados por status ativo.
+- Clínicas públicas filtradas por status ativo.
+- Busca tradicional sem filtros aceita profissionais ativos.
+- Atualização de agendamento preserva o ID original.
+- Verificador público aditivo criado em `scripts/verify_public_api.py`.
+
+## Limitações externas
+
+- Não há projeto CallMed ligado ao Railway CLI neste workspace.
+- Os projetos listados no Railway autenticado não correspondem ao repositório publicado.
+- Não há URI ou credencial MongoDB autorizada neste ambiente.
+- Não foi possível executar a seed no banco compartilhado.
+- Não foi possível confirmar logs/deploy do Railway.
+
+## Não executado
+
+Não foram criados médicos fictícios no frontend e não foram usados números fixos
+no dashboard. Nenhuma operação destrutiva ou gravação externa foi realizada.

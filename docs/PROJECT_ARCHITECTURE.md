@@ -32,3 +32,9 @@ aditiva; `min-width:0`,`overflow-wrap`,`max-width`,`overflow-x`,`@media`,`flex`,
 ## Correção de integração atual
 Os diretórios públicos agora estão separados da escrita: `GET /api/medicos` e `GET /api/clinicas` não exigem token, enquanto criação e administração continuam protegidas.
 O matchmaking tradicional não exige filtros obrigatórios e a busca vazia devolve profissionais ativos elegíveis.
+
+## Evidência de produção em 2 de dezembro de 2026
+O endpoint publicado respondeu `[]` em `GET /api/medicos`, embora `GET /api/clinicas`
+retornasse uma clínica ativa e o catálogo retornasse 27 especialidades.
+Isso confirma ausência de médicos na coleção consultada pela API publicada naquele
+momento, não uma perda apenas visual no React. Nenhum dado foi inventado no frontend.

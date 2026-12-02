@@ -25,3 +25,10 @@ não teste desativado; `callmed-django` separado; `build_demo_fixtures` legado; 
 ## Não executado (honesto)
 **Sem `mongod`/Mongo Atlas/produção real** (persistência validada com `InMemoryRepository`, mocks do `MongoRepository` e seed isolada; não houve gravação em produção).
 O Playwright validou navegador real em modo headless; não houve screenshots persistidos nem execução de CI externo.
+
+## Auditoria do contador publicado
+- API pública `/api/medicos`: 0 registros.
+- API pública `/api/clinicas`: 1 registro.
+- API pública `/catalogo/especialidades`: 27 registros.
+- Verificação não encontrou contradição no React, mas confirmou coleção vazia no backend publicado.
+- Um verificador somente leitura foi criado em `scripts/verify_public_api.py`.
