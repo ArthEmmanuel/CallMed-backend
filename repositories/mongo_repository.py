@@ -18,15 +18,19 @@ COLLECTION_NAMES = {
     "configuracoes_usuario": "configuracoes_usuario",
     "triagens": "triagens",
     "notificacoes": "notificacoes",
+    "disponibilidades": "disponibilidades",
 }
 
 
 class MongoRepository(DataRepository):
     def __init__(self, database_module):
-        self.collections = {
-            name: getattr(database_module, collection_name)
-            for name, collection_name in COLLECTION_NAMES.items()
-        }
+        self.collections = {}
+        _db = getattr(database_module, "db", None)
+        for _name, _collection_name in COLLECTION_NAMES.items():
+            _value = getattr(database_module, _collection_name, None)
+            if _value is None and _db is not None:
+                _value = _db[_collection_name]
+            self.collections[_name] = _value
         appointments = self._collection("agendamentos")
         appointments.create_index(
             [("slotKey", 1)],

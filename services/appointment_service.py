@@ -10,9 +10,20 @@ from services.errors import ServiceError
 from services.helpers import (
     as_id,
     is_demo_professional,
+    is_explicitly_demo,
+    is_hidden_professional,
     normalize_appointment,
     normalize_text,
     owns_profile,
+)
+from services.modality import (
+    PRESENCIAL,
+    ONLINE,
+    MODALIDADES,
+    DEFAULT_MODALIDADE,
+    doctor_modalities as _doctor_modalities,
+    doctor_offers as _doctor_offers,
+    normalize_modality as _normalize_modality,
 )
 
 
@@ -97,7 +108,7 @@ class AppointmentService:
         clinic_filter = filters.get("clinicaId", filters.get("clinicId"))
         status_filter = str(filters.get("status") or "").strip().casefold()
         specialty_filter = str(filters.get("especialidade") or "").strip()
-        modality_filter = str(filters.get("modalidade") or "").strip().casefold()
+        modality_filter = _normalize_modality(filters.get("modalidade")) or ""
         patient_search = normalize_text(
             filters.get("busca") or filters.get("paciente") or ""
         )
@@ -172,7 +183,7 @@ class AppointmentService:
                 or doctor.get("especialidade")
                 or ""
             )
-            modality = str(record.get("modalidade", "presencial")).casefold()
+            modality = _normalize_modality(record.get("modalidade")) or DEFAULT_MODALIDADE
             if specialty_filter and normalize_text(specialty) != normalize_text(specialty_filter):
                 continue
             if modality_filter and modality != modality_filter:
@@ -214,7 +225,7 @@ class AppointmentService:
                         if role in {"admin", "medico"}
                         else None
                     ),
-                    "modalidade": record.get("modalidade") or "presencial",
+                    "modalidade": _normalize_modality(record.get("modalidade")) or DEFAULT_MODALIDADE,
                     "duracaoMinutos": record.get("duracaoMinutos") or 30,
                     "resumoTriagem": triage_summary,
                     "isDemo": is_demo,
@@ -813,7 +824,7 @@ class AppointmentService:
                         "data": appointment_date,
                         "hora": str(appointment.get("hora", "")),
                         "status": appointment.get("status", "pendente_confirmacao"),
-                        "modalidade": appointment.get("modalidade") or "presencial",
+                        "modalidade": _normalize_modality(appointment.get("modalidade")) or DEFAULT_MODALIDADE,
                     }
             if status not in {"cancelado", "cancelada", "cancelled", "recusado", "recusada", "excluido", "excluida"}:
                 if appointment_date < today or status in {"concluido", "concluida", "completed"}:
@@ -947,7 +958,7 @@ class AppointmentService:
                         "data": appt_date,
                         "hora": appt_hour,
                         "status": appt.get("status", "pendente_confirmacao"),
-                        "modalidade": appt.get("modalidade") or "presencial",
+                        "modalidade": _normalize_modality(appt.get("modalidade")) or DEFAULT_MODALIDADE,
                     }
             if status not in {"cancelado", "cancelada", "cancelled", "recusado", "recusada", "excluido", "excluida"}:
                 if appt_date < today or status in {"concluido", "concluida", "completed"}:
@@ -964,7 +975,7 @@ class AppointmentService:
                     "data": appt_date,
                     "hora": appt_hour,
                     "status": appt.get("status", "pendente_confirmacao"),
-                    "modalidade": appt.get("modalidade") or "presencial",
+                    "modalidade": _normalize_modality(appt.get("modalidade")) or DEFAULT_MODALIDADE,
                     "clinicaNome": clinic.get("nome") or clinic.get("name") or appt.get("clinicaNome"),
                     "duracaoMinutos": appt.get("duracaoMinutos") or 30,
                     "observacoes": appt.get("observacoes"),
@@ -1073,7 +1084,7 @@ class AppointmentService:
             raise ServiceError("Médico não encontrado", 404)
         if (
             normalize_text(doctor.get("status")) != "ativo"
-            or is_demo_professional(doctor)
+            or is_hidden_professional(doctor)
             or not str(doctor.get("nome", "")).strip()
         ):
             raise ServiceError("Este profissional não está disponível para agendamento", 409)
@@ -1152,6 +1163,37 @@ class AppointmentService:
                     409,
                 )
 
+        # --- Modalidade de atendimento (fonte única: services.modality) ---
+        raw_modality = appointment.get("modalidade")
+        if (
+            raw_modality is not None
+            and str(raw_modality).strip()
+            and _normalize_modality(raw_modality) is None
+        ):
+            raise ServiceError("Modalidade inválida. Use PRESENCIAL ou ONLINE.", 400)
+        modality = _normalize_modality(raw_modality) or DEFAULT_MODALIDADE
+        if not _doctor_offers(doctor, modality):
+            raise ServiceError(
+                "Este profissional não oferece a modalidade selecionada.", 409
+            )
+        appointment["modalidade"] = modality
+        # Clínica: presencial exige clínica vinculada; online não exige unidade física.
+        linked_clinic_ids = self._linked_clinic_ids(doctor)
+        if modality == ONLINE:
+            clinic_id = None
+            appointment.pop("clinicaId", None)
+            appointment.pop("clinica_id", None)
+        else:
+            # PRESENCIAL
+            if clinic_id not in (None, "", 0):
+                if linked_clinic_ids and str(as_id(clinic_id)) not in linked_clinic_ids:
+                    raise ServiceError(
+                        "A clínica selecionada não está vinculada ao profissional.", 400
+                    )
+                if self._find_related("clinicas", clinic_id) is None:
+                    raise ServiceError("Clínica não encontrada.", 404)
+            # profissional independente sem clínica cadastrada pode atender sem unidade
+
         request_key = appointment.get("clientRequestId") or appointment.get(
             "client_request_id"
         )
@@ -1182,6 +1224,7 @@ class AppointmentService:
             appointment_date,
             hour,
             clinic_id=clinic_id,
+            modality=modality,
         )
         if slot_is_active and slot_context is None:
             registered_slot = self._slot_context(
@@ -1190,6 +1233,7 @@ class AppointmentService:
                 hour,
                 clinic_id=clinic_id,
                 include_unavailable=True,
+                modality=modality,
             )
             if registered_slot is None:
                 raise ServiceError(
@@ -1203,12 +1247,15 @@ class AppointmentService:
             hour,
             clinic_id=clinic_id,
             exclude_appointment_id=appointment_id,
+            modality=modality,
         ):
             raise ServiceError("Horário indisponível para este médico", 409)
 
         actual_clinic_id = (
             slot_context.get("clinicaId") if slot_context else clinic_id
         )
+        if modality == ONLINE:
+            actual_clinic_id = None
         now_iso = datetime.now(timezone.utc).isoformat()
         if existing is not None:
             previous_date = str(existing.get("data", "")).strip()
@@ -1275,6 +1322,18 @@ class AppointmentService:
                 "atualizadoEm": now_iso,
             }
         )
+        # Agendamento demonstrativo: separado de consultas reais; sem confirmação real.
+        is_demo_booking = bool(
+            is_demo_professional(doctor)
+            or is_demo_professional(patient)
+            or appointment.get("isDemo") is True
+            or appointment.get("is_demo") is True
+        )
+        # Marcado como demonstrativo; `isDemo` forte só quando explicitamente pedido.
+        appointment["is_demo"] = is_demo_booking
+        appointment["demonstrativo"] = is_demo_booking
+        if is_demo_booking:
+            appointment["origem"] = "demo"
         if actual_clinic_id is not None:
             appointment["clinicaId"] = actual_clinic_id
             appointment["clinica_id"] = actual_clinic_id
@@ -1328,6 +1387,8 @@ class AppointmentService:
         doctor,
         clinic_id,
     ):
+        # Notificações internas (nunca externas). Consultas explicitamente
+        # demonstrativas não geram notificações; nenhum envio real é feito.
         if (
             appointment.get("isDemo") is True
             or patient.get("isDemo") is True
@@ -1555,6 +1616,26 @@ class AppointmentService:
             "agendamento": normalize_appointment(appointment),
         }
 
+    def _linked_clinic_ids(self, doctor):
+        ids = []
+        for field in ("clinicaId", "clinicaIds", "clinicasIds", "clinicId"):
+            value = doctor.get(field)
+            if isinstance(value, list):
+                ids.extend(value)
+            elif value not in (None, "", 0):
+                ids.append(value)
+        raw = doctor.get("clinicas")
+        if isinstance(raw, list):
+            ids.extend(raw)
+        out = []
+        for item in ids:
+            if isinstance(item, dict):
+                item = item.get("id", item.get("_id"))
+            key = str(as_id(item))
+            if item not in (None, "", 0) and key not in out:
+                out.append(key)
+        return out
+
     def is_slot_available(
         self,
         doctor_id,
@@ -1562,6 +1643,7 @@ class AppointmentService:
         hour,
         clinic_id=None,
         exclude_appointment_id=None,
+        modality=None,
     ):
         if not date or not hour:
             return False
@@ -1569,10 +1651,12 @@ class AppointmentService:
         if (
             doctor is None
             or normalize_text(doctor.get("status")) != "ativo"
-            or is_demo_professional(doctor)
+            or is_hidden_professional(doctor)
         ):
             return False
-        slot = self._slot_context(doctor, date, hour, clinic_id=clinic_id)
+        if modality and not _doctor_offers(doctor, modality):
+            return False
+        slot = self._slot_context(doctor, date, hour, clinic_id=clinic_id, modality=modality)
         if slot is None:
             return False
         start = self._minute_of_day(hour)
@@ -1601,7 +1685,7 @@ class AppointmentService:
                 return False
         return True
 
-    def get_availability(self, doctor_id, date, hours=None, clinic_id=None):
+    def get_availability(self, doctor_id, date, hours=None, clinic_id=None, modality=None):
         if not isinstance(date, str) or not date.strip():
             raise ServiceError("Informe uma data para consultar horários", 400)
         date = date.strip()
@@ -1620,19 +1704,20 @@ class AppointmentService:
         doctor = self._find_related("medicos", doctor_id)
         if doctor is None:
             raise ServiceError("Médico não encontrado", 404)
-        if normalize_text(doctor.get("status")) != "ativo" or is_demo_professional(doctor):
+        if normalize_text(doctor.get("status")) != "ativo" or is_hidden_professional(doctor):
             raise ServiceError("Este profissional não está disponível", 404)
 
         configured = self._schedule_entries(doctor)
         if not configured:
             requested = []
-        slots = self._scheduled_slots(doctor, date, clinic_id=clinic_id)
+        slots = self._scheduled_slots(doctor, date, clinic_id=clinic_id, modality=modality)
         registered_slots = (
             self._scheduled_slots(
                 doctor,
                 date,
                 clinic_id=clinic_id,
                 include_unavailable=True,
+                modality=modality,
             )
             if requested
             else []
@@ -1660,6 +1745,7 @@ class AppointmentService:
                                 date,
                                 hour,
                                 clinic_id=(slot or {}).get("clinicaId", clinic_id),
+                                modality=modality,
                             )
                         ),
                         **({"clinicaId": slot["clinicaId"]} if slot and slot.get("clinicaId") is not None else {}),
@@ -1678,7 +1764,9 @@ class AppointmentService:
                         date,
                         slot["hora"],
                         clinic_id=slot.get("clinicaId"),
+                        modality=modality,
                     ),
+                    "modalidade": slot.get("modalidade"),
                 }
                 for slot in slots
             ]
@@ -1702,10 +1790,12 @@ class AppointmentService:
         date,
         clinic_id=None,
         include_unavailable=False,
+        modality=None,
     ):
         parsed_date = self._parse_date(date)
         result = []
         seen = set()
+        canonical_modality = _normalize_modality(modality) if modality else None
         weekday_number = str(parsed_date.isoweekday())
         weekday_name = (
             "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo"
@@ -1714,6 +1804,11 @@ class AppointmentService:
             entry_clinic = entry.get("clinicaId")
             if clinic_id is not None and str(as_id(entry_clinic)) != str(as_id(clinic_id)):
                 continue
+            # Modalidade da disponibilidade: entrada sem modalidade herda as do profissional.
+            if canonical_modality is not None:
+                entry_mods = self._entry_modalities(entry, doctor)
+                if canonical_modality not in entry_mods:
+                    continue
             duration = entry.get("duracaoConsultaMinutos")
             try:
                 duration = int(duration)
@@ -1763,7 +1858,14 @@ class AppointmentService:
                         entry.get("bloqueios", []), date, current, current + duration
                     )
                     if include_unavailable or (is_future and not is_blocked):
-                        marker = (hour, str(entry_clinic or ""))
+                        slot_modality = (
+                            self._entry_modalities(entry, doctor)[0]
+                            if self._entry_modalities(entry, doctor)
+                            else DEFAULT_MODALIDADE
+                        )
+                        if canonical_modality is not None:
+                            slot_modality = canonical_modality
+                        marker = (hour, str(entry_clinic or ""), slot_modality)
                         if marker not in seen:
                             seen.add(marker)
                             result.append(
@@ -1773,6 +1875,7 @@ class AppointmentService:
                                     "clinicaNome": entry.get("_clinicaNome"),
                                     "duracaoMinutos": duration,
                                     "fim": slot_end.strftime("%H:%M"),
+                                    "modalidade": slot_modality,
                                 }
                             )
                     current += duration
@@ -1833,7 +1936,13 @@ class AppointmentService:
             entry_clinic = entry.get("clinicaId", doctor_clinic)
             if clinic_ids and entry_clinic is not None and str(entry_clinic) not in clinic_ids:
                 continue
-            if clinic_ids and len(clinic_ids) > 1 and entry_clinic is None:
+            # entrada de atendimento online (sem clínica) nunca é ambígua.
+            if (
+                clinic_ids
+                and len(clinic_ids) > 1
+                and entry_clinic is None
+                and ONLINE not in self._entry_modalities(entry, doctor)
+            ):
                 continue
             duration = entry.get("duracaoConsultaMinutos")
             schedule = (
@@ -1861,6 +1970,7 @@ class AppointmentService:
             )
             if not has_valid_window:
                 continue
+            entry["clinicaId"] = entry_clinic
             if entry_clinic is not None:
                 clinic = self._find_related("clinicas", entry_clinic)
                 if clinic is None or normalize_text(clinic.get("status", "ativo")) != "ativo":
@@ -1880,6 +1990,7 @@ class AppointmentService:
         hour,
         clinic_id=None,
         include_unavailable=False,
+        modality=None,
     ):
         if not isinstance(hour, str) or not TIME_PATTERN.fullmatch(hour):
             return None
@@ -1890,12 +2001,32 @@ class AppointmentService:
                     date,
                     clinic_id,
                     include_unavailable=include_unavailable,
+                    modality=modality,
                 )
                 if item["hora"] == hour
             ),
             None,
         )
         return slot
+
+    @staticmethod
+    def _entry_modalities(entry, doctor):
+        """Modalidades canônicas de uma entrada de agenda (herda as do profissional)."""
+        explicit = []
+        for field in ("modalidade", "modalidades"):
+            value = entry.get(field)
+            if isinstance(value, list):
+                explicit.extend(value)
+            elif value not in (None, ""):
+                explicit.append(value)
+        normalized = []
+        for item in explicit:
+            canonical = _normalize_modality(item)
+            if canonical and canonical not in normalized:
+                normalized.append(canonical)
+        if normalized:
+            return normalized
+        return _doctor_modalities(doctor)
 
     @staticmethod
     def _is_blocked(blocks, date, start, end):
@@ -2076,7 +2207,7 @@ class AppointmentService:
             item = normalize_appointment(appt)
             item["pacienteNome"] = patient.get("nome") or appt.get("pacienteNome") or "Paciente"
             item["clinicaNome"] = clinic.get("nome") or clinic.get("name") or appt.get("clinicaNome")
-            item["modalidade"] = appt.get("modalidade") or "presencial"
+            item["modalidade"] = _normalize_modality(appt.get("modalidade")) or DEFAULT_MODALIDADE
             item["duracaoMinutos"] = appt.get("duracaoMinutos") or 30
             return item
 

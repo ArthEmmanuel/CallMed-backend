@@ -15,11 +15,18 @@ def normalize_text(value):
 
 
 def deduplicate_demo_doctors(doctors):
-    """Hide demo profiles and collapse repeated rows by the persisted ID."""
+    """Collapse repeated rows by persisted ID; hide only suspicious records.
+
+    Profissionais explicitamente marcados como demonstrativos
+    (``isDemo``/``is_demo``/``origem="demo"``/``dataOrigin="demo"``) permanecem
+    visíveis: são dados fictícios transparentes, não registros reais. Registros
+    que apenas *parecem* demo (CRM/nome/e-mail de exemplo) sem marcação
+    explícita são ocultados. Duplicatas por ID são unificadas.
+    """
     result = []
     by_id = {}
     for doctor in doctors:
-        if not isinstance(doctor, dict) or is_demo_professional(doctor):
+        if not isinstance(doctor, dict) or is_hidden_professional(doctor):
             continue
         record_id = doctor.get("id")
         if record_id is None:
@@ -48,9 +55,15 @@ def deduplicate_demo_doctors(doctors):
 
 
 def is_demo_professional(doctor):
+    """Retorna True se o registro for (ou parecer) demonstrativo/fictício.
+
+    Usado para transparência e para NUNCA tratar demo como verificado. Não
+    implica ocultar da busca: veja :func:`is_explicitly_demo` e
+    :func:`is_hidden_professional`.
+    """
     if not isinstance(doctor, dict):
         return True
-    if doctor.get("isDemo") is True or doctor.get("demo") is True:
+    if is_explicitly_demo(doctor):
         return True
     markers = (
         doctor.get("crm"),
@@ -69,6 +82,39 @@ def is_demo_professional(doctor):
         or value == "demo"
         for value in normalized
     )
+
+
+def is_explicitly_demo(doctor):
+    """Marcação explícita de registro fictício criado pelo seed demonstrativo."""
+    if not isinstance(doctor, dict):
+        return False
+    if (
+        doctor.get("isDemo") is True
+        or doctor.get("is_demo") is True
+        or doctor.get("demo") is True
+        or doctor.get("perfilDemonstrativo") is True
+    ):
+        return True
+    origem = str(doctor.get("origem") or "").strip().casefold()
+    data_origin = str(doctor.get("dataOrigin") or "").strip().casefold()
+    if origem == "demo" or data_origin == "demo":
+        return True
+    if doctor.get("demoCode") or doctor.get("demo_code"):
+        return True
+    return False
+
+
+def is_hidden_professional(doctor):
+    """Registro ocultado da busca/matchmaking.
+
+    Apenas registros suspeitos SEM marcação explícita de demo são ocultados.
+    Demo explícito (fictício transparente) permanece visível e identificado.
+    """
+    if not isinstance(doctor, dict):
+        return True
+    if is_explicitly_demo(doctor):
+        return False
+    return is_demo_professional(doctor)
 
 
 def owns_profile(profile, actor):

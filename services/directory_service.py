@@ -11,8 +11,10 @@ from services.errors import ServiceError
 from services.helpers import (
     deduplicate_demo_doctors,
     is_demo_professional,
+    is_hidden_professional,
     owns_profile,
 )
+from services.modality import normalize_modalities
 
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -52,9 +54,14 @@ class DirectoryService:
             item
             for item in deduplicate_demo_doctors(records)
             if str(item.get("status", "")).strip().casefold() == "ativo"
-            and not is_demo_professional(item)
         ]
         for item in public_records:
+            # Profissional demonstrativo continua identificado e nunca verificado.
+            item.setdefault("isDemo", is_demo_professional(item))
+            item["verificado"] = bool(
+                item.get("crmValidado") is True
+                or str(item.get("validacaoCrm", "")).strip().casefold() == "validado"
+            ) and not is_demo_professional(item)
             if not (
                 item.get("crmValidado") is True
                 or str(item.get("validacaoCrm", "")).strip().casefold() == "validado"
@@ -102,6 +109,11 @@ class DirectoryService:
             record["id"] = self._next_numeric_id(records)
             record.setdefault("status", "ativo")
             self._authorize_create(collection, record, actor)
+            if collection == "medicos":
+                self._normalize_doctor_updates(record)
+                if not record.get("modalidades"):
+                    record.setdefault("modalidades", ["PRESENCIAL"])
+                    record.setdefault("modalidade", "PRESENCIAL")
             self._validate_profile(collection, record, creating=True)
             self.repository.insert(collection, record)
         else:
@@ -497,7 +509,6 @@ class DirectoryService:
         clinics = [
             item for item in self.repository.get_all("clinicas")
             if str(item.get("status", "ativo")).strip().casefold() == "ativo"
-            and item.get("isDemo") is not True
         ]
         profile["clinicasDisponiveis"] = [
             {
@@ -528,7 +539,7 @@ class DirectoryService:
             not is_admin(actor)
             and (
                 str(doctor.get("status", "")).strip().casefold() != "ativo"
-                or is_demo_professional(doctor)
+                or is_hidden_professional(doctor)
             )
         ):
             raise ServiceError("Profissional não encontrado", 404)
@@ -584,8 +595,8 @@ class DirectoryService:
             admin_review_fields.update(
                 {
                     "status", "crm", "especialidade", "especialidades",
-                    "especialidadeIds", "isDemo", "demo", "origem",
-                    "alteracoesPendentes",
+                    "especialidadeIds", "isDemo", "is_demo", "demo", "origem",
+                    "dataOrigin", "perfilDemonstrativo", "alteracoesPendentes",
                 }
             )
         if not is_admin(actor) and (
@@ -639,21 +650,22 @@ class DirectoryService:
                 raise ServiceError("Formato inválido para idiomas", 400)
 
         if "modalidades" in updates or "modalidade" in updates:
+            # Fonte única de verdade: PRESENCIAL / ONLINE (services.modality).
             raw_mod = updates.get("modalidades", updates.get("modalidade"))
-            values = raw_mod if isinstance(raw_mod, list) else [raw_mod] if raw_mod else []
-            normalized_mods = []
-            for item in values:
-                if not isinstance(item, str):
-                    raise ServiceError("Modalidade inválida", 400)
-                clean = item.strip().casefold()
-                if not clean:
-                    continue
-                if clean not in {"presencial", "online"}:
-                    raise ServiceError("Modalidade deve ser presencial ou online", 400)
-                if clean not in normalized_mods:
-                    normalized_mods.append(clean)
+            if isinstance(raw_mod, list) and any(
+                not isinstance(item, (str, dict)) for item in raw_mod
+            ):
+                raise ServiceError("Modalidade inválida", 400)
+            normalized_mods = normalize_modalities(raw_mod, strict=True)
+            if not normalized_mods:
+                raise ServiceError(
+                    "Informe ao menos uma modalidade: PRESENCIAL ou ONLINE", 400
+                )
             updates["modalidades"] = normalized_mods
-            updates["modalidade"] = normalized_mods if len(normalized_mods) > 1 else (normalized_mods[0] if normalized_mods else "")
+            # alias legado mantido canônico e consistente.
+            updates["modalidade"] = (
+                normalized_mods if len(normalized_mods) > 1 else normalized_mods[0]
+            )
 
         if "fotoUrl" in updates or "foto" in updates:
             photo = updates.get("fotoUrl", updates.get("foto"))
@@ -864,6 +876,15 @@ class DirectoryService:
             if not isinstance(item, dict):
                 raise ServiceError("Cada agenda precisa ser um objeto", 400)
             entry = {**defaults, **item}
+            # modalidade da disponibilidade canônica; unknown rejeitado
+            for _mod_field in ("modalidade", "modalidades"):
+                _mv = entry.get(_mod_field)
+                if _mv in (None, "", []):
+                    continue
+                _items = _mv if isinstance(_mv, list) else [_mv]
+                _canon = normalize_modalities(_items, strict=True)
+                if not _canon:
+                    raise ServiceError("Modalidade de agenda inválida; use PRESENCIAL ou ONLINE", 400)
             duration = entry.get("duracaoConsultaMinutos")
             if duration is not None and (
                 isinstance(duration, bool)
@@ -1066,7 +1087,8 @@ class DirectoryService:
             return value
         if value.isdecimal():
             return int(value)
-        raise ServiceError("ID inválido", 400)
+        # Identificadores estáveis textuais (ex.: registros demonstrativos DEMO-...).
+        return value
 
     @staticmethod
     def _label(collection):

@@ -476,7 +476,7 @@ class UserService:
             return value
         if value.isdecimal():
             return int(value)
-        raise ServiceError("ID inválido", 400)
+        return value
 
     @staticmethod
     def _is_admin(user):

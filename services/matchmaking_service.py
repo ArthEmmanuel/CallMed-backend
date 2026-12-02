@@ -10,8 +10,17 @@ from services.helpers import (
     as_id,
     deduplicate_demo_doctors,
     is_demo_professional,
+    is_explicitly_demo,
+    is_hidden_professional,
     normalize_text,
     owns_profile,
+)
+from services.modality import (
+    PRESENCIAL,
+    ONLINE,
+    doctor_modalities as _canonical_doctor_modalities,
+    normalize_modality as _normalize_modality,
+    normalize_modality_filter as _normalize_modality_filter,
 )
 from services.triage_rules import (
     URGENT_RESPONSE,
@@ -30,9 +39,30 @@ def _normalize_match_text(value):
 
 
 class MatchmakingService:
-    def __init__(self, repository: DataRepository, appointments: AppointmentService):
+    # Pesos ajustáveis de matchmaking (pontos; normalizados por peso ativo).
+    # Padrão sugerido: especialidade 35, modalidade 25, localização 20,
+    # disponibilidade 10, preferências 10. Critérios sem dados são excluídos
+    # e os pesos restantes renormalizados. Filtros obrigatórios (especialidade
+    # exigida, modalidade exigida, clínica, região...) são aplicados ANTES da
+    # pontuação, então um profissional incompatível nunca ultrapassa outro.
+    MATCH_WEIGHTS = {
+        "especialidade": 35,
+        "modalidade": 25,
+        "localizacao": 20,
+        "disponibilidade": 10,
+        "preferencias": 10,
+        "necessidade": 10,
+        "perfil_profissional": 5,
+        "proximidade": 10,
+        "preferencia_genero": 5,
+    }
+
+    def __init__(self, repository: DataRepository, appointments: AppointmentService, weights=None):
         self.repository = repository
         self.appointments = appointments
+        self.weights = dict(self.MATCH_WEIGHTS)
+        if weights:
+            self.weights.update(weights)
 
     def build_response(
         self,
@@ -54,6 +84,10 @@ class MatchmakingService:
         latitude=None,
         longitude=None,
         radius_km=None,
+        city=None,
+        price_min=None,
+        price_max=None,
+        insurance=None,
         gender_preference=None,
         gender_mandatory=False,
         page=1,
@@ -100,7 +134,7 @@ class MatchmakingService:
             or not 1 <= page_size <= 50
         ):
             raise ServiceError("A quantidade de resultados por página é inválida", 400)
-        if sort_by not in ("relevance", "nome"):
+        if sort_by not in ("relevance", "nome", "name", "melhor_compatibilidade", "price_asc", "price_desc", "menor_preco", "maior_preco", "preco_asc", "preco_desc", "avaliacao", "disponibilidade", "next_available", "rating"):
             raise ServiceError("A ordenação solicitada é inválida", 400)
         if period not in (None, "", "manha", "tarde", "noite", "sem_preferencia"):
             raise ServiceError("O período solicitado é inválido", 400)
@@ -124,6 +158,22 @@ class MatchmakingService:
                 raise ServiceError("Coordenadas de localização inválidas", 400)
             if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
                 raise ServiceError("Coordenadas de localização inválidas", 400)
+        for _pname, _pval in (("price_min", price_min), ("price_max", price_max)):
+            if _pval is not None:
+                try:
+                    _pf = float(_pval)
+                except (TypeError, ValueError):
+                    raise ServiceError(f"Faixa de preço inválida ({_pname})", 400)
+                if _pname == "price_min":
+                    price_min = _pf
+                else:
+                    price_max = _pf
+        if price_min is not None and price_max is not None and price_min > price_max:
+            raise ServiceError("price_min não pode ser maior que price_max", 400)
+        if insurance is not None and not isinstance(insurance, str):
+            raise ServiceError("Convênio inválido", 400)
+        if city is not None and not isinstance(city, str):
+            raise ServiceError("Cidade inválida", 400)
         if radius_km is not None:
             try:
                 radius_km = float(radius_km)
@@ -219,6 +269,12 @@ class MatchmakingService:
                     400,
                 )
 
+        # Modalidade canônica: PRESENCIAL / ONLINE / nenhuma (todas).
+        if modality is not None and str(modality).strip():
+            modality = _normalize_modality_filter(modality)
+        else:
+            modality = None
+
         patient = self._get_patient(patient_id, triage, actor)
         catalog = self._active_specialty_catalog()
         specialties_by_name = {
@@ -272,7 +328,7 @@ class MatchmakingService:
                 normalize_text(doctor.get("status")) != "ativo"
                 or not str(doctor.get("nome", "")).strip()
                 or doctor.get("id") is None
-                or is_demo_professional(doctor)
+                or is_hidden_professional(doctor)
             ):
                 continue
             resolved = self._doctor_specialties(
@@ -427,14 +483,24 @@ class MatchmakingService:
                 location, self._locations(doctor, doctor_clinics)
             ):
                 continue
-            if modality and not any(
-                _normalize_match_text(modality) == _normalize_match_text(item)
-                for item in doctor_modalities
-            ):
+            if modality and modality not in doctor_modalities:
                 continue
             if neighborhood and not self._contains_filter(
                 neighborhood,
                 self._locations(doctor, doctor_clinics),
+            ):
+                continue
+            if city and not self._contains_filter(
+                city, self._locations(doctor, doctor_clinics)
+            ):
+                continue
+            doctor_price = self._doctor_price(doctor)
+            if price_min is not None and (doctor_price is None or doctor_price < price_min):
+                continue
+            if price_max is not None and (doctor_price is None or doctor_price > price_max):
+                continue
+            if insurance and not self._contains_filter(
+                insurance, self._insurances(doctor)
             ):
                 continue
             distance_km = self._distance_km(
@@ -458,6 +524,7 @@ class MatchmakingService:
                     doctor.get("id"),
                     date,
                     [hour] if hour else None,
+                    modality=modality,
                 )
                 availability_verified = bool(availability.get("verificada"))
                 matching_slots = [
@@ -567,13 +634,30 @@ class MatchmakingService:
                 item["horariosDisponiveis"] = matching_slots
             doctors.append(item)
 
-        if sort_by == "nome":
+        if sort_by in ("nome", "name"):
             doctors.sort(
                 key=lambda item: (
                     _normalize_match_text(item["nome"]),
                     str(item["id"]),
                 )
             )
+        elif sort_by in ("price_asc", "menor_preco", "preco_asc"):
+            doctors.sort(key=lambda item: (
+                self._item_price(item) if self._item_price(item) is not None else float("inf"),
+                _normalize_match_text(item["nome"]), str(item["id"])))
+        elif sort_by in ("price_desc", "maior_preco", "preco_desc"):
+            doctors.sort(key=lambda item: (
+                -(self._item_price(item) if self._item_price(item) is not None else float("-inf")),
+                _normalize_match_text(item["nome"]), str(item["id"])))
+        elif sort_by in ("avaliacao", "rating"):
+            doctors.sort(key=lambda item: (
+                -self._item_rating(item),
+                _normalize_match_text(item["nome"]), str(item["id"])))
+        elif sort_by in ("disponibilidade", "next_available"):
+            doctors.sort(key=lambda item: (
+                0 if item.get("disponivel") else 1,
+                -item["compatibilidade"]["pontuacao"],
+                _normalize_match_text(item["nome"]), str(item["id"])))
         elif sort_by == "relevance":
             doctors.sort(
                 key=lambda item: (
@@ -810,19 +894,62 @@ class MatchmakingService:
         return [
             doctor.get("nome", ""),
             *specialties,
+            doctor.get("descricao", ""),
+            doctor.get("biografia", ""),
             *[item.get("nome", "") for item in clinics],
+            *[item.get("descricao", "") for item in clinics],
             *self._locations(doctor, clinics),
         ]
 
     @staticmethod
     def _doctor_modalities(doctor):
-        raw = doctor.get("modalidade")
-        values = raw if isinstance(raw, list) else [raw]
-        return [
-            value.strip()
-            for value in values
-            if isinstance(value, str) and value.strip()
-        ]
+        # Modalidades canônicas (PRESENCIAL/ONLINE); lê `modalidades` + legado `modalidade`.
+        return _canonical_doctor_modalities(doctor)
+
+
+    @staticmethod
+    def _doctor_price(doctor):
+        for field in ("valorConsulta", "precoConsulta", "preco", "valor"):
+            value = doctor.get(field)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, (int, float)):
+                return float(value)
+            if isinstance(value, str):
+                cleaned = value.strip().replace("R$", "").replace(".", "").replace(",", ".").strip()
+                try:
+                    return float(cleaned)
+                except ValueError:
+                    continue
+        return None
+
+    @staticmethod
+    def _item_price(item):
+        value = item.get("valorConsulta")
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        return None
+
+    @staticmethod
+    def _item_rating(item):
+        value = item.get("avaliacaoDemonstrativa")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        rating = item.get("avaliacao")
+        if isinstance(rating, dict):
+            nota = rating.get("nota")
+            if isinstance(nota, (int, float)) and not isinstance(nota, bool):
+                return float(nota)
+        return 0.0
+
+    @staticmethod
+    def _insurances(doctor):
+        raw = doctor.get("convenios") or doctor.get("convenio") or doctor.get("insurances") or []
+        if isinstance(raw, str):
+            return [raw]
+        return [v for v in raw if isinstance(v, str)]
 
     @staticmethod
     def _doctor_gender(doctor):
@@ -917,8 +1044,10 @@ class MatchmakingService:
             "localizacao", "cidade", "endereco", "modalidade", "descricao",
             "biografia", "formacao", "experiencia",
             "bairro", "genero", "generoProfissional",
+            "especialidadesAdicionais", "valorConsulta", "precoConsulta",
+            "preco", "valor", "convenios", "idiomas", "servicos",
         )
-        return {
+        profile = {
             field: doctor[field]
             for field in allowed
             if field in doctor
@@ -929,6 +1058,27 @@ class MatchmakingService:
                 or all(isinstance(item, str) for item in doctor[field])
             )
         }
+        # Modalidades canônicas + transparência de dados fictícios.
+        profile["modalidades"] = _canonical_doctor_modalities(doctor)
+        profile["modalidade"] = profile["modalidades"]
+        demo = is_demo_professional(doctor)
+        profile["isDemo"] = demo
+        profile["is_demo"] = demo
+        profile["perfilDemonstrativo"] = demo
+        profile["verificado"] = bool(
+            (doctor.get("crmValidado") is True
+             or normalize_text(doctor.get("validacaoCrm")) == "validado")
+            and not demo
+        )
+        if doctor.get("origem"):
+            profile["origem"] = str(doctor.get("origem"))
+        # Valor demonstrativo / convênios quando cadastrados (nunca inventados).
+        for price_field in ("valorConsulta", "precoConsulta", "preco", "valor"):
+            value = doctor.get(price_field)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                profile.setdefault("valorConsulta", value)
+                break
+        return profile
 
     @staticmethod
     def _slot_matches_period(hour, period):
@@ -969,14 +1119,7 @@ class MatchmakingService:
         gender_preference,
         gender_mandatory,
     ):
-        weights = {
-            "especialidade": 35,
-            "necessidade": 20,
-            "preferencias": 15,
-            "disponibilidade": 15,
-            "localizacao": 10,
-            "perfil_profissional": 5,
-        }
+        weights = dict(self.weights)
         scores = {}
         criteria = []
         unverifiable = []
@@ -999,32 +1142,33 @@ class MatchmakingService:
             scores.pop("necessidade", None)
             unverifiable.append("necessidade clínica detalhada")
 
-        preference_values = []
+        # Modalidade (peso próprio); filtro obrigatório já aplicado antes.
         if modality:
-            matched = any(
-                _normalize_match_text(modality) == _normalize_match_text(item)
-                for item in doctor_modalities
-            )
-            scores["preferencias"] = 1.0 if matched else 0.0
+            matched = _normalize_modality(modality) in doctor_modalities
+            scores["modalidade"] = 1.0 if matched else 0.0
             if matched:
-                preference_values.append(modality)
-                criteria.append(f"Oferece atendimento {modality}, conforme sua preferência.")
+                criteria.append(
+                    "Oferece atendimento "
+                    + ("Online" if _normalize_modality(modality) == ONLINE else "Presencial")
+                    + ", conforme sua preferência."
+                )
         else:
-            scores.pop("preferencias", None)
+            scores.pop("modalidade", None)
+            unverifiable.append("modalidade de atendimento")
 
+        # Preferências adicionais (ex.: clínica selecionada).
         if selected_clinic:
             matched = any(
                 str(item.get("id")) == str(selected_clinic.get("id"))
                 for item in doctor_clinics
             )
-            if "preferencias" not in scores:
-                scores["preferencias"] = 1.0 if matched else 0.0
-            elif matched:
-                scores["preferencias"] = min(1.0, scores["preferencias"] + 0.5)
+            scores["preferencias"] = 1.0 if matched else 0.0
             if matched:
                 criteria.append(
                     f"Atende na clínica {selected_clinic.get('nome') or selected_clinic.get('name')}, conforme sua preferência."
                 )
+        else:
+            scores.pop("preferencias", None)
 
         if gender_preference:
             weights["preferencia_genero"] = 10

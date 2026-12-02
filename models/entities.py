@@ -40,9 +40,78 @@ class Doctor(TypedDict, total=False):
     email: str
     telefone: str
     especialidade: str
+    especialidades: list[str]
+    especialidadeIds: list[int | str]
     crm: str
+    crmValidado: bool
     perfil: dict
     status: str
+    # Modalidades canônicas PRESENCIAL/ONLINE (fonte: services.modality).
+    modalidades: list[str]
+    modalidade: str | list[str]
+    clinicaId: int | str
+    clinicaIds: list[int | str]
+    clinicasIds: list[int | str]
+    clinicaNome: str
+    cidade: str
+    bairro: str
+    localizacao: str
+    agenda: dict | list
+    valorConsulta: float
+    precoConsulta: float
+    convenios: list[str]
+    idiomas: list[str]
+    # Transparência: registro fictício; nunca verificado.
+    is_demo: bool
+    isDemo: bool
+    origem: str
+    dataOrigin: str
+    demoCode: str
+    perfilDemonstrativo: bool
+    verificado: bool
+    criadoEm: str
+    atualizadoEm: str
+
+
+class Clinic(TypedDict, total=False):
+    id: int | str
+    nome: str
+    name: str
+    descricao: str
+    cidade: str
+    bairro: str
+    localizacao: str
+    endereco: str
+    especialidades: list[str]
+    modalidades: list[str]  # PRESENCIAL/ONLINE
+    modalidade: str | list[str]
+    horarios: dict
+    servicos: list[str]
+    status: str
+    is_demo: bool
+    isDemo: bool
+    origem: str
+    dataOrigin: str
+    demoCode: str
+
+
+class Availability(TypedDict, total=False):
+    id: int | str
+    medicoId: int | str
+    profissionalId: int | str
+    clinicaId: int | str
+    data: str
+    dia: str
+    horaInicial: str
+    horaFinal: str
+    horarioInicial: str
+    horarioFinal: str
+    modalidade: str  # PRESENCIAL/ONLINE
+    status: str
+    situacao: str
+    is_demo: bool
+    isDemo: bool
+    origem: str
 
 
 class TriageConversation(TypedDict, total=False):

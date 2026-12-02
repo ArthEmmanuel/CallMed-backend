@@ -539,12 +539,14 @@ class ApiController:
         if not patient_id and not triage_id:
             return jsonify({"erro": "paciente_id é obrigatório"}), 400
         doctor_name = payload.get("medico", payload.get("profissional"))
-        clinic = payload.get("clinica")
+        clinic = payload.get("clinica", payload.get("clinic"))
         clinic_id = payload.get("clinicaId", payload.get("clinicId"))
+        need = need or str(payload.get("q", "") or "").strip()
         location = payload.get("localizacao", payload.get("cidade"))
-        modality = payload.get("modalidade")
+        city = payload.get("city", payload.get("cidade", payload.get("localizacao")))
+        modality = payload.get("modalidade", payload.get("modality"))
         period = payload.get("periodo", payload.get("periodoHorario"))
-        neighborhood = payload.get("bairro")
+        neighborhood = payload.get("bairro", payload.get("neighborhood"))
         latitude = payload.get("latitude")
         longitude = payload.get("longitude")
         radius_km = payload.get("raioKm", payload.get("raio_km"))
@@ -558,7 +560,7 @@ class ApiController:
         )
         if not any(
             (
-                need,
+                need or payload.get("q"),
                 doctor_name,
                 clinic,
                 clinic_id,
@@ -570,8 +572,8 @@ class ApiController:
                 latitude,
                 longitude,
                 radius_km,
-                payload.get("data"),
-                payload.get("especialidade"),
+                payload.get("data", payload.get("available_date")),
+                payload.get("especialidade", payload.get("specialty")),
                 triage_id,
             )
         ):
@@ -582,11 +584,11 @@ class ApiController:
             patient_id,
             need,
             symptoms,
-            payload.get("data"),
+            payload.get("data", payload.get("available_date")),
             payload.get("hora"),
             actor=g.authenticated_user,
             triage_id=triage_id,
-            specialty=payload.get("especialidade"),
+            specialty=payload.get("especialidade", payload.get("specialty")),
             doctor_name=doctor_name,
             clinic=clinic,
             clinic_id=clinic_id,
@@ -597,6 +599,10 @@ class ApiController:
             latitude=latitude,
             longitude=longitude,
             radius_km=radius_km,
+            city=city,
+            price_min=payload.get("price_min", payload.get("preco_min")),
+            price_max=payload.get("price_max", payload.get("preco_max")),
+            insurance=payload.get("insurance", payload.get("convenio")),
             gender_preference=gender_preference,
             gender_mandatory=gender_mandatory,
             page=payload.get("pagina", payload.get("page", 1)),
@@ -613,11 +619,13 @@ class ApiController:
         date = request.args.get("data")
         hours = request.args.getlist("hora")
         clinic_id = request.args.get("clinicaId")
+        modality = request.args.get("modalidade")
         return jsonify(
             self.appointments.get_availability(
                 doctor_id,
                 date,
                 hours or None,
                 clinic_id=clinic_id,
+                modality=modality,
             )
         )

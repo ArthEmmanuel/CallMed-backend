@@ -44,6 +44,8 @@ def load_config():
         "SECRET_KEY": os.getenv("SECRET_KEY"),
         "DEMO_LOGIN_ENABLED": os.getenv("DEMO_LOGIN_ENABLED", "false").lower()
         in {"1", "true", "yes"},
+        "ENABLE_DEMO_DATA": os.getenv("ENABLE_DEMO_DATA", os.getenv("ALLOW_DEMO_DATA", "false")).lower()
+        in {"1", "true", "yes", "on"},
         "TOKEN_MAX_AGE_SECONDS": token_max_age,
         "DATABASE_PROJECT_PATH": os.getenv("DATABASE_PROJECT_PATH"),
         "MONGO_URI": os.getenv("MONGO_URI"),
