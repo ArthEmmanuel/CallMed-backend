@@ -156,6 +156,10 @@ class DemoProfessionalSeedTests(unittest.TestCase):
             {doctor["dataOrigin"] for doctor in plan["planned"]["medicos"]},
             {"demo"},
         )
+        self.assertEqual(
+            {doctor["generoProfissional"] for doctor in plan["planned"]["medicos"]},
+            {"feminino", "masculino"},
+        )
         self.assertTrue(
             all(doctor["demoScope"] == DEMO_SCOPE
                 for doctor in plan["planned"]["medicos"])
@@ -218,6 +222,7 @@ class DemoProfessionalSeedTests(unittest.TestCase):
         )
         self.assertIn("nomeOriginalDemo", update["fields"])
         self.assertIn("descricao", update["fields"])
+        self.assertNotIn("generoProfissional", update["fields"])
         self.assertNotIn("telefone", update["fields"])
         apply_plan(db, plan)
         updated = next(item for item in db["medicos"].documents if item["id"] == 102)

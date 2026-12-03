@@ -1,4 +1,4 @@
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 
 class DataRepository(Protocol):
@@ -37,4 +37,10 @@ class DataRepository(Protocol):
         ...
 
     def delete_document(self, collection: str) -> bool:
+        ...
+
+
+@runtime_checkable
+class GenderFilteredRepository(Protocol):
+    def find_doctors_by_gender(self, gender: str) -> list[dict[str, Any]]:
         ...

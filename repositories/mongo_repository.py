@@ -86,6 +86,42 @@ class MongoRepository(DataRepository):
             for document in self._collection(collection).find({})
         ]
 
+    def find_doctors_by_gender(self, gender: str) -> list[dict[str, Any]]:
+        if gender not in ("feminino", "masculino"):
+            raise ValueError("Gênero profissional não reconhecido")
+
+        return [
+            self._serialize(document)
+            for document in self._collection("medicos").aggregate(
+                [
+                    {
+                        "$set": {
+                            "_callmedGenderRaw": {
+                                "$toLower": {
+                                    "$trim": {
+                                        "input": {
+                                            "$convert": {
+                                                "input": "$generoProfissional",
+                                                "to": "string",
+                                                "onError": "",
+                                                "onNull": "",
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    {"$match": {"_callmedGenderRaw": gender}},
+                    {
+                        "$project": {
+                            "_callmedGenderRaw": 0,
+                        }
+                    },
+                ]
+            )
+        ]
+
     def get_by_id(
         self, collection: str, record_id: int | str
     ) -> dict[str, Any] | None:

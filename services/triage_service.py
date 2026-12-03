@@ -431,6 +431,8 @@ class TriageService:
             self._attach_ai_response(
                 conversation, interpretation, user_text=text
             )
+            if "genero_profissional_match" in applied_preference_updates:
+                self._append_gender_filter_confirmation(conversation)
             return self._save(conversation)
 
         if (
@@ -1521,7 +1523,7 @@ class TriageService:
                 "periodo": "Você prefere manhã, tarde ou noite? Também pode dizer “sem preferência”.",
                 "modalidade": "Prefere atendimento presencial, online ou sem preferência?",
                 "localizacao_match": "Em qual cidade ou bairro gostaria de procurar? Você também pode pular.",
-                "genero_profissional_match": "Tem preferência por médica, médico ou sem preferência? Você também pode pular.",
+                "genero_profissional_match": "Deseja filtrar por profissionais com gênero declarado feminino ou masculino, ou não aplicar esse filtro? Você também pode pular.",
             }
             response = clarifications.get(
                 awaiting,
@@ -1601,9 +1603,9 @@ class TriageService:
                 preferences["genero_profissional"] = "feminino"
                 preferences["genero_obrigatorio"] = True
                 response = (
-                    "Entendi: para esta busca, considerarei somente profissionais "
-                    "cadastrados como mulheres. Profissionais sem essa informação "
-                    "não serão presumidos."
+                    "Entendi: aplicarei um filtro por profissionais com gênero "
+                    "declarado feminino. Perfis sem essa informação não serão "
+                    "incluídos nem classificados por nome ou título."
                 )
             elif any(
                 phrase in normalized
@@ -1617,8 +1619,9 @@ class TriageService:
                 preferences["genero_profissional"] = "feminino"
                 preferences["genero_obrigatorio"] = False
                 response = (
-                    "Entendi: vou priorizar profissionais cadastrados como mulheres "
-                    "sem excluir automaticamente outros profissionais elegíveis."
+                    "Entendi: aplicarei um filtro por profissionais com gênero "
+                    "declarado feminino. Perfis sem essa informação não serão "
+                    "incluídos nem classificados por nome ou título."
                 )
             elif any(
                 phrase in normalized
@@ -1632,8 +1635,9 @@ class TriageService:
                 preferences["genero_profissional"] = "masculino"
                 preferences["genero_obrigatorio"] = True
                 response = (
-                    "Entendi: para esta busca, considerarei somente profissionais "
-                    "cadastrados como homens."
+                    "Entendi: aplicarei um filtro por profissionais com gênero "
+                    "declarado masculino. Perfis sem essa informação não serão "
+                    "incluídos nem classificados por nome ou título."
                 )
             elif any(
                 phrase in normalized
@@ -1647,8 +1651,9 @@ class TriageService:
                 preferences["genero_profissional"] = "masculino"
                 preferences["genero_obrigatorio"] = False
                 response = (
-                    "Entendi: vou priorizar profissionais cadastrados como homens "
-                    "sem excluir automaticamente outros profissionais elegíveis."
+                    "Entendi: aplicarei um filtro por profissionais com gênero "
+                    "declarado masculino. Perfis sem essa informação não serão "
+                    "incluídos nem classificados por nome ou título."
                 )
             elif any(
                 phrase in normalized
@@ -2128,7 +2133,7 @@ class TriageService:
             ),
             (
                 "genero_profissional_match",
-                "Tem preferência por médica, médico ou sem preferência? Você pode pular essa pergunta.",
+                "Deseja filtrar por profissionais com gênero declarado feminino ou masculino, ou não aplicar esse filtro? Você pode pular essa pergunta.",
                 preferences.get("genero_profissional"),
             ),
         )
@@ -2233,7 +2238,21 @@ class TriageService:
                 message = "Preferência profissional inválida. Escolha médica, médico, sem preferência ou pule a pergunta."
             raise ServiceError(message, 400)
 
+        if field == "genero_profissional_match":
+            self._append_gender_filter_confirmation(conversation)
         self._advance_preference_flow(conversation)
+
+    def _append_gender_filter_confirmation(self, conversation):
+        gender = conversation["preferencias"].get("genero_profissional")
+        if gender not in ("feminino", "masculino"):
+            return
+        self._append_message(
+            conversation,
+            "assistant",
+            "Entendi: aplicarei um filtro por profissionais com gênero "
+            f"declarado {gender}. Perfis sem essa informação não serão "
+            "incluídos nem classificados por nome ou título.",
+        )
 
     @staticmethod
     def _is_preference_only_message(text):
@@ -2313,11 +2332,8 @@ class TriageService:
                 if preferences["genero_profissional"] == "feminino"
                 else "médico"
             )
-            mandatory_label = (
-                " (obrigatório)" if preferences.get("genero_obrigatorio") else " (preferência)"
-            )
             preference_summary.append(
-                f"Profissional: {gender_label}{mandatory_label}."
+                f"Profissional: {gender_label} (filtro estrito)."
             )
         if preference_summary:
             parts.append(
@@ -2477,8 +2493,8 @@ class TriageService:
                 "Pode informar um bairro ou cidade, ou dizer que prefere pular essa parte.",
             ),
             "genero_profissional_match": (
-                "Você prefere médica, médico, ou não tem preferência?",
-                "Há alguma preferência quanto a médica ou médico? Você também pode pular.",
+                "Deseja filtrar por gênero profissional declarado feminino ou masculino?",
+                "Quer aplicar um filtro por gênero profissional declarado? Você também pode não filtrar.",
             ),
         }
         choices = alternatives.get(field)

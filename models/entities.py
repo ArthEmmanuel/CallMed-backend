@@ -39,6 +39,7 @@ class Doctor(TypedDict, total=False):
     nome: str
     email: str
     telefone: str
+    generoProfissional: str | None
     especialidade: str
     especialidades: list[str]
     especialidadeIds: list[int | str]

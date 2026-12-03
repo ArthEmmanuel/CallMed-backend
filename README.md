@@ -387,13 +387,19 @@ Pesos não aplicáveis são removidos e os restantes são normalizados. O campo
 Ausência de dados nunca gera pontuação de qualidade clínica ou reputação.
 
 O matchmaking aceita preferências explícitas de gênero profissional
-(`feminino` ou `masculino`) e distingue preferência flexível de condição
-obrigatória. Gênero nunca é inferido pelo nome ou aparência. Coordenadas
-precisas são aceitas somente em buscas autorizadas pelo usuário e utilizadas
-para calcular distância em linha reta com a fórmula de Haversine. O backend
-não envia coordenadas ao provedor externo de IA e não devolve coordenadas
-precisas nos perfis públicos; pode devolver a distância aproximada e o tipo
-`linha_reta` quando houver dados reais dos profissionais ou clínicas.
+(`feminino` ou `masculino`) como filtros estritos, inclusive quando o campo
+legado `generoObrigatorio` é falso. As entradas são normalizadas para os
+valores canônicos suportados.
+Sem preferência, perfis sem gênero reconhecido continuam disponíveis; com
+preferência, esses perfis são excluídos. Somente o campo `generoProfissional`
+é usado; valores de campos de sexo não são tratados como gênero. O gênero não
+é inferido pelo nome, título ou aparência. O MongoDB
+filtra por valores normalizados antes do restante da elegibilidade e do ranking.
+Coordenadas precisas são aceitas somente em buscas autorizadas pelo usuário e
+utilizadas para calcular distância em linha reta com a fórmula de Haversine.
+O backend não envia coordenadas ao provedor externo de IA e não devolve
+coordenadas precisas nos perfis públicos; pode devolver a distância aproximada
+e o tipo `linha_reta` quando houver dados reais dos profissionais ou clínicas.
 
 Agendamentos novos são sempre persistidos como `pendente_confirmacao`,
 independentemente do campo `status` enviado pelo cliente. Atualizações de

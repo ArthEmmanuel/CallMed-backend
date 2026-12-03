@@ -15,6 +15,7 @@ from services.helpers import (
     owns_profile,
 )
 from services.modality import normalize_modalities
+from services.professional_gender import normalize_professional_gender
 
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -645,6 +646,15 @@ class DirectoryService:
 
     @staticmethod
     def _normalize_doctor_updates(updates: dict[str, Any]):
+        if "generoProfissional" in updates:
+            gender = updates["generoProfissional"]
+            if gender is not None and not isinstance(gender, str):
+                raise ServiceError("Gênero profissional inválido", 400)
+            if isinstance(gender, str):
+                updates["generoProfissional"] = (
+                    normalize_professional_gender(gender) or gender.strip() or None
+                )
+
         if "idiomas" in updates:
             raw_langs = updates["idiomas"]
             if isinstance(raw_langs, str):

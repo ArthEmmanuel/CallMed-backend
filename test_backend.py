@@ -1713,14 +1713,22 @@ class BackendTests(unittest.TestCase):
         self.repository.replace("medicos", doctor)
         male = {
             "id": 77,
-            "nome": "Cardiologista masculino",
+            "nome": "Profissional 77",
             "especialidade": "Cardiologia",
             "generoProfissional": "masculino",
             "latitude": -8.200,
             "longitude": -34.950,
             "status": "ativo",
         }
-        self.repository.collections["medicos"].append(male)
+        unknown = {
+            "id": 78,
+            "nome": "Dra. Perfil sem declaração",
+            "especialidade": "Cardiologia",
+            "latitude": -8.200,
+            "longitude": -34.950,
+            "status": "ativo",
+        }
+        self.repository.collections["medicos"].extend([male, unknown])
 
         mandatory = self.client.post(
             "/api/matchmaking",
@@ -1744,7 +1752,7 @@ class BackendTests(unittest.TestCase):
                 "modo": "busca_tradicional",
                 "pacienteId": 3,
                 "especialidade": "Cardiologia",
-                "generoProfissional": "feminino",
+                "generoProfissional": " FEMININO ",
                 "generoObrigatorio": False,
                 "latitude": -8.120,
                 "longitude": -34.890,
@@ -1754,7 +1762,9 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(flexible.status_code, 200)
         ids = [item["id"] for item in flexible.get_json()["recomendacoes"]]
         self.assertIn(4, ids)
-        self.assertIn(77, ids)
+        self.assertNotIn(77, ids)
+        self.assertNotIn(78, ids)
+        self.assertEqual(ids, [4])
         first = next(
             item
             for item in flexible.get_json()["recomendacoes"]
@@ -1762,6 +1772,47 @@ class BackendTests(unittest.TestCase):
         )
         self.assertIn("distanciaKm", first)
         self.assertEqual(first["distanciaTipo"], "linha_reta")
+
+        unknown_gender = self.client.post(
+            "/api/matchmaking",
+            json={
+                "modo": "busca_tradicional",
+                "pacienteId": 3,
+                "especialidade": "Cardiologia",
+                "generoProfissional": "indefinido",
+            },
+        )
+        self.assertEqual(unknown_gender.status_code, 400)
+
+        no_preference = self.client.post(
+            "/api/matchmaking",
+            json={
+                "modo": "busca_tradicional",
+                "pacienteId": 3,
+                "especialidade": "Cardiologia",
+            },
+        )
+        self.assertEqual(no_preference.status_code, 200)
+        self.assertEqual(
+            {item["id"] for item in no_preference.get_json()["recomendacoes"]},
+            {4, 77, 78},
+        )
+
+        altemar_gender_filter = self.client.post(
+            "/api/matchmaking",
+            json={
+                "modo": "busca_tradicional",
+                "pacienteId": 3,
+                "especialidade": "Clínica Geral",
+                "generoProfissional": "feminino",
+                "generoObrigatorio": False,
+            },
+        )
+        self.assertEqual(altemar_gender_filter.status_code, 200)
+        self.assertEqual(
+            altemar_gender_filter.get_json()["recomendacoes"],
+            [],
+        )
 
         no_coordinates = self.client.post(
             "/api/matchmaking",
@@ -1835,6 +1886,36 @@ class BackendTests(unittest.TestCase):
         self.assertFalse(updated["preferencias"]["genero_obrigatorio"])
         self.assertTrue(
             updated["preferencias_metadados"]["genero_profissional"]["respondida"]
+        )
+
+    def test_triage_gender_preference_explains_strict_filter(self):
+        repository = InMemoryRepository()
+        service = TriageService(repository)
+        actor = {"id": 3, "tipo": "paciente"}
+        conversation = service.create_conversation(actor)
+        conversation["estado"] = "collecting_preferences"
+        conversation["status"] = "collecting_preferences"
+        conversation["aguardando"] = "genero_profissional_match"
+        conversation["preferencias"].update(
+            {
+                "periodo": "manha",
+                "modalidade": "online",
+                "bairro": "Boa Viagem",
+            }
+        )
+        repository.replace("triagens", conversation)
+
+        updated = service.send_message(
+            conversation["id"], "Prefiro uma médica", actor
+        )
+
+        self.assertEqual(updated["preferencias"]["genero_profissional"], "feminino")
+        self.assertTrue(
+            any(
+                "filtro por profissionais" in message["conteudo"].casefold()
+                for message in updated["mensagens"]
+                if message.get("papel") == "assistant"
+            )
         )
 
     def test_conversational_intent_updates_preferences_without_presuming_gender(self):
@@ -3621,6 +3702,25 @@ class MongoRepositoryTests(unittest.TestCase):
 
         self.assertEqual(records, [{"id": 7, "nome": "Médico"}])
         self.collections["medicos"].find.assert_called_once_with({})
+
+    def test_gender_query_normalizes_and_filters_in_mongodb(self):
+        self.collections["medicos"].aggregate.return_value = [
+            {"_id": "mongo-id", "id": 7, "nome": "Profissional"}
+        ]
+
+        records = self.repository.find_doctors_by_gender("feminino")
+
+        self.assertEqual(records, [{"id": 7, "nome": "Profissional"}])
+        pipeline = self.collections["medicos"].aggregate.call_args.args[0]
+        self.assertIn(
+            {"$match": {"_callmedGenderRaw": "feminino"}},
+            pipeline,
+        )
+        self.assertIn("$generoProfissional", repr(pipeline))
+
+    def test_gender_query_rejects_unrecognized_filters(self):
+        with self.assertRaises(ValueError):
+            self.repository.find_doctors_by_gender("indefinido")
 
     def test_inserts_accounts_and_appointments_into_mapped_collections(self):
         account = {"id": 8, "nome": "Paciente"}

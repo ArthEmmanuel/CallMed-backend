@@ -121,6 +121,20 @@ class ProfessionalModalityPersistenceTests(unittest.TestCase):
         resp = self._create(modalidades=[])
         self.assertEqual(resp.status_code, 400)
 
+    def test_persist_gender_alias_as_canonical_value(self):
+        response = self._create(generoProfissional=" FEMININO ")
+
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        record = response.get_json()
+        self.assertEqual(record["generoProfissional"], "feminino")
+        persisted = self.client.get(f"/api/medicos/{record['id']}")
+        self.assertEqual(persisted.get_json()["generoProfissional"], "feminino")
+
+    def test_reject_non_text_gender_value(self):
+        response = self._create(generoProfissional=["feminino"])
+
+        self.assertEqual(response.status_code, 400)
+
 
 class MatchmakingModalityTests(unittest.TestCase):
     def setUp(self):
@@ -233,6 +247,171 @@ class MatchmakingModalityTests(unittest.TestCase):
         self.assertEqual(res["paginacao"]["por_pagina"], 1)
         self.assertEqual(len(res["recomendacoes"]), 1)
         self.assertEqual(res["paginacao"]["pagina"], 1)
+
+
+class MatchmakingGenderTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = _specialty_repo()
+        self.repo.collections["medicos"] = [
+            {
+                "id": 201,
+                "nome": "Profissional 201",
+                "especialidade": "Cardiologia",
+                "status": "ativo",
+                "generoProfissional": "feminino",
+                "modalidades": [ONLINE],
+                "clinicaIds": [10],
+                "cidade": "Recife",
+            },
+            {
+                "id": 202,
+                "nome": "Profissional 202",
+                "especialidade": "Cardiologia",
+                "status": "ativo",
+                "generoProfissional": "feminino",
+                "modalidades": [ONLINE],
+                "clinicaIds": [10],
+                "cidade": "Recife",
+            },
+            {
+                "id": 203,
+                "nome": "Profissional 203",
+                "especialidade": "Cardiologia",
+                "status": "ativo",
+                "generoProfissional": "masculino",
+                "modalidades": [ONLINE],
+                "clinicaIds": [10],
+                "cidade": "Recife",
+            },
+            {
+                "id": 204,
+                "nome": "Dra. Perfil sem declaração",
+                "especialidade": "Cardiologia",
+                "status": "ativo",
+                "modalidades": [ONLINE],
+                "clinicaIds": [10],
+                "cidade": "Recife",
+            },
+            {
+                "id": 205,
+                "nome": "Profissional 205",
+                "especialidade": "Dermatologia",
+                "status": "ativo",
+                "generoProfissional": "feminino",
+                "modalidades": [ONLINE],
+                "clinicaIds": [10],
+                "cidade": "Olinda",
+            },
+        ]
+        self.mm = MatchmakingService(self.repo, AppointmentService(self.repo))
+
+    def test_filter_is_strict_for_aliases_and_does_not_infer_unknowns(self):
+        female = self.mm.build_response(
+            3,
+            specialty="Cardiologia",
+            gender_preference=" Feminino ",
+            gender_mandatory=False,
+            actor=None,
+        )
+        male = self.mm.build_response(
+            3,
+            specialty="Cardiologia",
+            gender_preference="MASCULINO",
+            gender_mandatory=False,
+            actor=None,
+        )
+        all_professionals = self.mm.build_response(
+            3,
+            specialty="Cardiologia",
+            actor=None,
+        )
+
+        self.assertEqual(
+            {item["id"] for item in female["recomendacoes"]},
+            {201, 202},
+        )
+        self.assertEqual(
+            {item["id"] for item in male["recomendacoes"]},
+            {203},
+        )
+        self.assertEqual(
+            {item["id"] for item in all_professionals["recomendacoes"]},
+            {201, 202, 203, 204},
+        )
+
+    def test_gender_filter_composes_with_clinic_city_specialty_modality_and_page(self):
+        result = self.mm.build_response(
+            3,
+            specialty="Cardiologia",
+            clinic_id=10,
+            city="Recife",
+            modality="online",
+            gender_preference="feminino",
+            gender_mandatory=False,
+            page=1,
+            page_size=1,
+            actor=None,
+        )
+
+        self.assertEqual(result["paginacao"]["total"], 2)
+        self.assertEqual(result["paginacao"]["pagina"], 1)
+        self.assertEqual(len(result["recomendacoes"]), 1)
+        self.assertIn(result["recomendacoes"][0]["id"], {201, 202})
+        self.assertEqual(result["recomendacoes"][0]["modalidades"], [ONLINE])
+
+    def test_repository_gender_query_receives_canonical_preference(self):
+        class GenderQueryableRepository(InMemoryRepository):
+            def __init__(self):
+                super().__init__()
+                self.gender_queries = []
+                self.medico_full_scans = 0
+
+            def get_all(self, collection):
+                if collection == "medicos":
+                    self.medico_full_scans += 1
+                return super().get_all(collection)
+
+            def find_doctors_by_gender(self, gender):
+                from services.professional_gender import doctor_professional_gender
+
+                self.gender_queries.append(gender)
+                return [
+                    record
+                    for record in self.collections["medicos"]
+                    if doctor_professional_gender(record) == gender
+                ]
+
+        repo = GenderQueryableRepository()
+        repo.collections["especialidades"] = self.repo.collections["especialidades"]
+        repo.collections["clinicas"] = self.repo.collections["clinicas"]
+        repo.collections["pacientes"] = self.repo.collections["pacientes"]
+        repo.collections["medicos"] = self.repo.collections["medicos"]
+        matchmaking = MatchmakingService(repo, AppointmentService(repo))
+
+        result = matchmaking.build_response(
+            3,
+            specialty="Cardiologia",
+            gender_preference="FEMININO",
+            actor=None,
+        )
+
+        self.assertEqual(repo.gender_queries, ["feminino"])
+        self.assertEqual(repo.medico_full_scans, 0)
+        self.assertEqual(
+            {item["id"] for item in result["recomendacoes"]},
+            {201, 202},
+        )
+
+    def test_unknown_preference_is_rejected(self):
+        with self.assertRaises(ServiceError) as context:
+            self.mm.build_response(
+                3,
+                specialty="Cardiologia",
+                gender_preference="indefinido",
+                actor=None,
+            )
+
+        self.assertEqual(context.exception.status_code, 400)
 
 
 class SchedulingModalityTests(unittest.TestCase):

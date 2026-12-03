@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from math import asin, cos, radians, sin, sqrt
 import unicodedata
 
-from repositories.data_repository import DataRepository
+from repositories.data_repository import DataRepository, GenderFilteredRepository
 from services.appointment_service import AppointmentService
 from services.authorization import is_admin, user_role
 from services.errors import ServiceError
@@ -21,6 +21,11 @@ from services.modality import (
     doctor_modalities as _canonical_doctor_modalities,
     normalize_modality as _normalize_modality,
     normalize_modality_filter as _normalize_modality_filter,
+)
+from services.professional_gender import (
+    doctor_professional_gender,
+    normalize_gender_text,
+    normalize_professional_gender,
 )
 from services.triage_rules import (
     URGENT_RESPONSE,
@@ -144,10 +149,6 @@ class MatchmakingService:
         ):
             if value is not None and not isinstance(value, str):
                 raise ServiceError(f"O filtro de {name} é inválido", 400)
-        if gender_preference is not None:
-            gender_preference = str(gender_preference).strip().casefold()
-            if gender_preference not in ("feminino", "masculino", "sem_preferencia"):
-                raise ServiceError("A preferência de gênero é inválida", 400)
         if not isinstance(gender_mandatory, bool):
             raise ServiceError("A modalidade da preferência de gênero é inválida", 400)
         if latitude is not None or longitude is not None:
@@ -246,6 +247,18 @@ class MatchmakingService:
                     "A busca tradicional aceita profissional, especialidade, clínica ou localização. Para relatar sintomas, inicie a pré-triagem.",
                     400,
                 )
+        if gender_preference is not None:
+            if not isinstance(gender_preference, str):
+                raise ServiceError("A preferência de gênero é inválida", 400)
+            normalized_preference = normalize_gender_text(gender_preference)
+            if normalized_preference in ("sem_preferencia", "sem preferencia"):
+                gender_preference = None
+            else:
+                gender_preference = normalize_professional_gender(
+                    gender_preference
+                )
+                if gender_preference is None:
+                    raise ServiceError("A preferência de gênero é inválida", 400)
         # Modalidade canônica: PRESENCIAL / ONLINE / nenhuma (todas).
         if modality is not None and str(modality).strip():
             modality = _normalize_modality_filter(modality)
@@ -299,8 +312,16 @@ class MatchmakingService:
                     "A clínica selecionada não está cadastrada ou ativa", 404
                 )
 
+        if gender_preference is not None and isinstance(
+            self.repository, GenderFilteredRepository
+        ):
+            doctor_records = self.repository.find_doctors_by_gender(
+                gender_preference
+            )
+        else:
+            doctor_records = self.repository.get_all("medicos")
         active_doctors = []
-        for doctor in deduplicate_demo_doctors(self.repository.get_all("medicos")):
+        for doctor in deduplicate_demo_doctors(doctor_records):
             if (
                 normalize_text(doctor.get("status")) != "ativo"
                 or not str(doctor.get("nome", "")).strip()
@@ -439,13 +460,8 @@ class MatchmakingService:
             profile_values = self._profile_values(doctor, doctor_clinics, doctor_specialties)
             doctor_modalities = self._doctor_modalities(doctor)
             doctor_gender = self._doctor_gender(doctor)
-            if gender_preference and gender_mandatory:
-                if (
-                    doctor_gender is None
-                    or _normalize_match_text(doctor_gender)
-                    != _normalize_match_text(gender_preference)
-                ):
-                    continue
+            if gender_preference and doctor_gender != gender_preference:
+                continue
             if doctor_name and not self._contains_filter(
                 doctor_name, [doctor.get("nome", "")]
             ):
@@ -936,15 +952,7 @@ class MatchmakingService:
 
     @staticmethod
     def _doctor_gender(doctor):
-        for field in ("generoProfissional", "genero", "sexoProfissional", "sexo"):
-            value = doctor.get(field)
-            if isinstance(value, str) and value.strip():
-                normalized = _normalize_match_text(value)
-                if normalized in ("feminino", "mulher", "medica", "médica"):
-                    return "feminino"
-                if normalized in ("masculino", "homem", "medico", "médico"):
-                    return "masculino"
-        return None
+        return doctor_professional_gender(doctor)
 
     @staticmethod
     def _haversine_km(latitude_a, longitude_a, latitude_b, longitude_b):
