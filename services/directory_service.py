@@ -57,6 +57,7 @@ class DirectoryService:
                 if str(item.get("status", "")).strip().casefold() == "ativo"
             ]
             for item in public_records:
+                item.pop("nomeOriginalDemo", None)
                 # Profissional demonstrativo continua identificado e nunca verificado.
                 item.setdefault("isDemo", is_demo_professional(item))
                 item["verificado"] = bool(
