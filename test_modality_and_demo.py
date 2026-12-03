@@ -185,6 +185,42 @@ class MatchmakingModalityTests(unittest.TestCase):
         mm = MatchmakingService(self.repo, self.appts, weights={"modalidade": 99})
         self.assertEqual(mm.weights["modalidade"], 99)
 
+    def test_date_matchmaking_reuses_loaded_appointments_and_clinics(self):
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        agenda = {
+            "duracaoConsultaMinutos": 30,
+            "horariosSemana": {
+                str(day): [{"inicio": "09:00", "fim": "10:00"}]
+                for day in range(1, 8)
+            },
+        }
+        for doctor in self.repo.collections["medicos"][:3]:
+            doctor["agenda"] = agenda
+            if doctor["id"] != 101:
+                doctor["clinicaIds"] = [10]
+
+        calls = {}
+        get_all = self.repo.get_all
+
+        def count_reads(collection):
+            calls[collection] = calls.get(collection, 0) + 1
+            return get_all(collection)
+
+        self.repo.get_all = count_reads
+        result = self.mm.build_response(
+            3,
+            specialty="Cardiologia",
+            date=tomorrow,
+            actor=None,
+        )
+
+        self.assertEqual(result["paginacao"]["total"], 3)
+        self.assertTrue(
+            all(item["disponibilidade"]["verificada"] for item in result["recomendacoes"])
+        )
+        self.assertEqual(calls.get("agendamentos"), 1)
+        self.assertEqual(calls.get("clinicas"), 1)
+
     def test_empty_results_not_fabricated(self):
         res = self.mm.build_response(3, specialty="Cardiologia", modality="ONLINE", location="__no_such_place__", actor=None)
         self.assertEqual(res["recomendacoes"], [])
@@ -264,6 +300,24 @@ class SchedulingModalityTests(unittest.TestCase):
             self.assertEqual(slot["modalidade"], ONLINE)
         for slot in presencial["horarios"]:
             self.assertEqual(slot["modalidade"], PRESENCIAL)
+
+    def test_availability_marks_overlapping_appointment_unavailable(self):
+        self._doctor([PRESENCIAL], clinic_ids=[10])
+        self.repo.collections["agendamentos"].append(
+            {
+                "id": 20,
+                "medico_id": 5,
+                "data": self.tomorrow,
+                "hora": "09:00",
+                "duracaoMinutos": 30,
+                "status": "Confirmado",
+            }
+        )
+
+        availability = self.appts.get_availability(5, self.tomorrow)
+
+        slot = next(item for item in availability["horarios"] if item["hora"] == "09:00")
+        self.assertFalse(slot["disponivel"])
 
     def test_online_availability_no_physical_clinic(self):
         self._doctor([ONLINE], clinic_ids=[])

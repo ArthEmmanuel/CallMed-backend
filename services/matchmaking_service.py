@@ -319,6 +319,9 @@ class MatchmakingService:
             )
             active_doctors.append(doctor)
 
+        appointment_records = (
+            self.repository.get_all("agendamentos") if date is not None else None
+        )
         triage_result = None
         specialty_candidates = []
         if triage is not None:
@@ -502,6 +505,9 @@ class MatchmakingService:
                     date,
                     [hour] if hour else None,
                     modality=modality,
+                    doctor_record=doctor,
+                    appointment_records=appointment_records,
+                    clinics_by_id=clinics_by_id,
                 )
                 availability_verified = bool(availability.get("verificada"))
                 matching_slots = [

@@ -1669,9 +1669,27 @@ class AppointmentService:
         slot = self._slot_context(doctor, date, hour, clinic_id=clinic_id, modality=modality)
         if slot is None:
             return False
+        return self._slot_is_available_in_appointments(
+            doctor_id,
+            date,
+            hour,
+            slot["duracaoMinutos"],
+            self.repository.get_all("agendamentos"),
+            exclude_appointment_id=exclude_appointment_id,
+        )
+
+    def _slot_is_available_in_appointments(
+        self,
+        doctor_id,
+        date,
+        hour,
+        duration,
+        appointments,
+        exclude_appointment_id=None,
+    ):
         start = self._minute_of_day(hour)
-        end = start + slot["duracaoMinutos"]
-        for appointment in self.repository.get_all("agendamentos"):
+        end = start + duration
+        for appointment in appointments:
             if str(appointment.get("id")) == str(exclude_appointment_id):
                 continue
             if normalize_text(appointment.get("status")) in INACTIVE_APPOINTMENT_STATUSES:
@@ -1686,16 +1704,26 @@ class AppointmentService:
             if not isinstance(booked_hour, str) or not TIME_PATTERN.fullmatch(booked_hour):
                 continue
             booked_start = self._minute_of_day(booked_hour)
-            booked_duration = appointment.get("duracaoMinutos") or slot["duracaoMinutos"]
+            booked_duration = appointment.get("duracaoMinutos") or duration
             try:
                 booked_duration = int(booked_duration)
             except (TypeError, ValueError):
-                booked_duration = slot["duracaoMinutos"]
+                booked_duration = duration
             if booked_start < end and booked_start + booked_duration > start:
                 return False
         return True
 
-    def get_availability(self, doctor_id, date, hours=None, clinic_id=None, modality=None):
+    def get_availability(
+        self,
+        doctor_id,
+        date,
+        hours=None,
+        clinic_id=None,
+        modality=None,
+        doctor_record=None,
+        appointment_records=None,
+        clinics_by_id=None,
+    ):
         if not isinstance(date, str) or not date.strip():
             raise ServiceError("Informe uma data para consultar horários", 400)
         date = date.strip()
@@ -1711,16 +1739,31 @@ class AppointmentService:
             if hour not in requested:
                 requested.append(hour)
 
-        doctor = self._find_related("medicos", doctor_id)
+        doctor = doctor_record or self._find_related("medicos", doctor_id)
         if doctor is None:
             raise ServiceError("Médico não encontrado", 404)
         if normalize_text(doctor.get("status")) != "ativo" or is_hidden_professional(doctor):
             raise ServiceError("Este profissional não está disponível", 404)
 
-        configured = self._schedule_entries(doctor)
+        if clinics_by_id is None:
+            clinics_by_id = {
+                str(as_id(clinic.get("id"))): clinic
+                for clinic in self.repository.get_all("clinicas")
+                if clinic.get("id") is not None
+            }
+        if appointment_records is None:
+            appointment_records = self.repository.get_all("agendamentos")
+
+        configured = self._schedule_entries(doctor, clinics_by_id=clinics_by_id)
         if not configured:
             requested = []
-        slots = self._scheduled_slots(doctor, date, clinic_id=clinic_id, modality=modality)
+        slots = self._scheduled_slots(
+            doctor,
+            date,
+            clinic_id=clinic_id,
+            modality=modality,
+            clinics_by_id=clinics_by_id,
+        )
         registered_slots = (
             self._scheduled_slots(
                 doctor,
@@ -1728,6 +1771,7 @@ class AppointmentService:
                 clinic_id=clinic_id,
                 include_unavailable=True,
                 modality=modality,
+                clinics_by_id=clinics_by_id,
             )
             if requested
             else []
@@ -1750,12 +1794,12 @@ class AppointmentService:
                         "hora": hour,
                         "disponivel": bool(
                             slot
-                            and self.is_slot_available(
+                            and self._slot_is_available_in_appointments(
                                 doctor_id,
                                 date,
                                 hour,
-                                clinic_id=(slot or {}).get("clinicaId", clinic_id),
-                                modality=modality,
+                                slot["duracaoMinutos"],
+                                appointment_records,
                             )
                         ),
                         **({"clinicaId": slot["clinicaId"]} if slot and slot.get("clinicaId") is not None else {}),
@@ -1769,12 +1813,12 @@ class AppointmentService:
                     "clinicaId": slot.get("clinicaId"),
                     "clinicaNome": slot.get("clinicaNome"),
                     "duracaoMinutos": slot["duracaoMinutos"],
-                    "disponivel": self.is_slot_available(
+                    "disponivel": self._slot_is_available_in_appointments(
                         doctor_id,
                         date,
                         slot["hora"],
-                        clinic_id=slot.get("clinicaId"),
-                        modality=modality,
+                        slot["duracaoMinutos"],
+                        appointment_records,
                     ),
                     "modalidade": slot.get("modalidade"),
                 }
@@ -1801,6 +1845,7 @@ class AppointmentService:
         clinic_id=None,
         include_unavailable=False,
         modality=None,
+        clinics_by_id=None,
     ):
         parsed_date = self._parse_date(date)
         result = []
@@ -1810,7 +1855,7 @@ class AppointmentService:
         weekday_name = (
             "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo"
         )[parsed_date.weekday()]
-        for entry in self._schedule_entries(doctor):
+        for entry in self._schedule_entries(doctor, clinics_by_id=clinics_by_id):
             entry_clinic = entry.get("clinicaId")
             if clinic_id is not None and str(as_id(entry_clinic)) != str(as_id(clinic_id)):
                 continue
@@ -1909,7 +1954,7 @@ class AppointmentService:
             item for index, item in enumerate(result) if index not in conflicting
         ]
 
-    def _schedule_entries(self, doctor):
+    def _schedule_entries(self, doctor, clinics_by_id=None):
         agenda = doctor.get("agenda")
         if isinstance(agenda, list):
             entries = agenda
@@ -1982,7 +2027,11 @@ class AppointmentService:
                 continue
             entry["clinicaId"] = entry_clinic
             if entry_clinic is not None:
-                clinic = self._find_related("clinicas", entry_clinic)
+                clinic = (
+                    clinics_by_id.get(str(as_id(entry_clinic)))
+                    if clinics_by_id is not None
+                    else self._find_related("clinicas", entry_clinic)
+                )
                 if clinic is None or normalize_text(clinic.get("status", "ativo")) != "ativo":
                     continue
                 entry["_clinicaNome"] = clinic.get("nome") or clinic.get("name")
