@@ -12,6 +12,7 @@ from scripts.seed_demo_professionals import (
     apply_plan,
     build_plan,
 )
+from scripts.audit_demo_specialty_coverage import build_coverage_report
 from services.directory_service import DirectoryService
 
 
@@ -21,7 +22,7 @@ class FakeCollection:
             {"_id": index + 1, **dict(item)}
             for index, item in enumerate(documents or [])
         ]
-        self.next_id = 1
+        self.next_id = len(self.documents) + 1
 
     def find(self, query):
         return iter([dict(item) for item in self.documents])
@@ -54,7 +55,8 @@ class FakeCollection:
         for item in self.documents:
             if all(item.get(key) == value for key, value in query.items()):
                 item.update(update["$set"])
-                return
+                return type("UpdateResult", (), {"matched_count": 1})()
+        return type("UpdateResult", (), {"matched_count": 0})()
 
 
 class FakeDatabase:
@@ -88,6 +90,96 @@ def specialty_fixtures():
 
 
 class DemoProfessionalSeedTests(unittest.TestCase):
+    def test_coverage_audit_counts_active_catalog_links_and_modalities(self):
+        specialties = [
+            {"id": "cardiology", "nome": "Cardiologia", "status": "ativo"},
+            {"id": "dermatology", "nome": "Dermatologia", "status": "ativo"},
+            {"id": "inactive", "nome": "Especialidade Inativa", "status": "inativo"},
+        ]
+        doctors = [
+            {
+                "id": "demo-cardio-in-person",
+                "nome": "Perfil demo presencial",
+                "status": "ativo",
+                "isDemo": True,
+                "especialidadeIds": ["cardiology"],
+                "modalidades": ["PRESENCIAL"],
+            },
+            {
+                "id": "demo-cardio-online",
+                "nome": "Perfil demo online",
+                "status": "ativo",
+                "isDemo": True,
+                "especialidade": "Cardiologia",
+                "modalidades": ["ONLINE"],
+            },
+            {
+                "id": "demo-dermatology",
+                "nome": "Perfil demo multimodal",
+                "status": "ativo",
+                "isDemo": True,
+                "especialidades": ["Dermatologia"],
+                "modalidades": ["PRESENCIAL", "ONLINE"],
+            },
+        ]
+
+        report = build_coverage_report(specialties, doctors, "callmed")
+
+        self.assertEqual(report["especialidades_ativas"], 2)
+        self.assertEqual(report["especialidades_com_profissionais"], 2)
+        self.assertEqual(report["profissionais_demo_elegiveis"], 3)
+        self.assertEqual(report["sem_profissionais"], [])
+        self.assertEqual(report["sem_presencial"], [])
+        self.assertEqual(report["sem_online"], [])
+        self.assertEqual(report["especialidades_com_ambas_modalidades"], 2)
+        matrix = {item["especialidade"]: item for item in report["matriz"]}
+        self.assertEqual(matrix["Cardiologia"]["presencial"], 1)
+        self.assertEqual(matrix["Cardiologia"]["online"], 1)
+        self.assertEqual(matrix["Dermatologia"]["ambas"], 1)
+        self.assertEqual(report["precisam_segundo_profissional"], ["Dermatologia"])
+
+    def test_coverage_audit_fails_when_an_active_specialty_has_no_doctor(self):
+        report = build_coverage_report(
+            [
+                {"id": "cardiology", "nome": "Cardiologia", "status": "ativo"},
+                {"id": "dermatology", "nome": "Dermatologia", "status": "ativo"},
+            ],
+            [
+                {
+                    "id": "demo-cardio",
+                    "nome": "Perfil demo",
+                    "status": "ativo",
+                    "isDemo": True,
+                    "especialidadeIds": ["cardiology"],
+                    "modalidades": ["PRESENCIAL"],
+                }
+            ],
+            "callmed",
+        )
+
+        self.assertFalse(report["cobertura_completa"])
+        self.assertEqual(report["sem_profissionais"], ["Dermatologia"])
+
+    def test_coverage_audit_reports_unmapped_references_without_raw_text(self):
+        private_reference = "Dra. Nome Confidencial"
+        report = build_coverage_report(
+            [{"id": "cardiology", "nome": "Cardiologia", "status": "ativo"}],
+            [
+                {
+                    "id": "demo-unmapped",
+                    "nome": "Perfil demonstrativo",
+                    "status": "ativo",
+                    "isDemo": True,
+                    "especialidade": private_reference,
+                    "modalidades": ["PRESENCIAL"],
+                }
+            ],
+            "callmed",
+        )
+
+        self.assertEqual(report["referencias_especialidade_nao_mapeadas"], 1)
+        self.assertNotIn(private_reference, json.dumps(report, ensure_ascii=False))
+
     def test_existing_legacy_doctors_count_as_demo_without_mutating_them(self):
         legacy = {
             "id": 101,
@@ -123,8 +215,71 @@ class DemoProfessionalSeedTests(unittest.TestCase):
 
     def test_specialties_resolve_to_existing_catalog_names_and_ids(self):
         index = _specialty_index(specialty_fixtures())
-        self.assertEqual(len(index), 12)
-        self.assertEqual(index["Cardiologia"]["id"], 2)
+        self.assertEqual(len({record["id"] for record in index.values()}), 12)
+        self.assertEqual(index["cardiologia"]["id"], 2)
+        self.assertEqual(index["clinica geral"]["id"], 1)
+
+    def test_dynamic_plan_covers_all_27_active_specialties(self):
+        names = [
+            "Clínica Médica", "Cardiologia", "Dermatologia", "Pediatria",
+            "Ortopedia e Traumatologia", "Ginecologia e Obstetrícia",
+            "Neurologia", "Psiquiatria", "Endocrinologia e Metabologia",
+            "Oftalmologia", "Otorrinolaringologia", "Gastroenterologia",
+            "Acupuntura", "Alergologia e Imunologia", "Anestesiologia",
+            "Angiologia", "Cirurgia Geral", "Geriatria",
+            "Hematologia e Hemoterapia", "Infectologia", "Nefrologia",
+            "Nutrologia", "Oncologia Clínica", "Pneumologia",
+            "Reumatologia", "Urologia", "Outra",
+        ]
+        specialties = [
+            {"id": index + 1, "nome": name, "status": "ativo"}
+            for index, name in enumerate(names)
+        ]
+        legacy = [
+            {
+                "id": 100 + index,
+                "nome": f"Perfil legado {index}",
+                "email": f"legacy{index}@demo.callmed.test",
+                "crm": f"DEMO-REG-{index:04d}",
+                "status": "ativo",
+                "especialidade": "Cardiologia",
+                "modalidades": (
+                    ["PRESENCIAL"],
+                    ["ONLINE"],
+                    ["PRESENCIAL", "ONLINE"],
+                )[index % 3],
+            }
+            for index in range(1, 10)
+        ]
+        plan = build_plan(
+            FakeDatabase(doctors=legacy, specialties=specialties),
+            today=date(2026, 1, 1),
+        )
+
+        self.assertEqual(plan["coverage_after"]["especialidades_ativas"], 27)
+        self.assertEqual(plan["coverage_after"]["especialidades_com_profissionais"], 27)
+        self.assertEqual(plan["coverage_after"]["sem_profissionais"], [])
+        self.assertEqual(plan["coverage_after"]["profissionais_elegiveis"], 30)
+        self.assertEqual(len(plan["planned"]["medicos"]), 21)
+        dual_specialties = sum(
+            item["presencial"] > 0 and item["online"] > 0
+            for item in plan["coverage_after"]["matriz"]
+        )
+        self.assertEqual(dual_specialties, 18)
+        paired = [
+            item
+            for item in plan["coverage_after"]["matriz"]
+            if item["validos"] == 2
+        ]
+        self.assertEqual(len(paired), 3)
+        self.assertTrue(
+            all(
+                item["presencial"] == 1
+                and item["online"] == 1
+                and item["ambas"] == 0
+                for item in paired
+            )
+        )
 
     def test_plan_adds_only_missing_doctors_and_never_auth_users_or_appointments(self):
         legacy = [
