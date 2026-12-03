@@ -149,6 +149,7 @@ def _source_clinic(source: dict[str, Any], slot: int, mapped_specialties: list[s
     record.update(
         {
             "id": f"demo-catalog-clinic-{slot:03d}",
+            "cnpj": f"DEMO-CNPJ-CALLMED-{slot:03d}",
             "especialidades": mapped_specialties,
             "isDemo": True,
             "is_demo": True,

@@ -142,6 +142,9 @@ class DemoProfessionalSeedTests(unittest.TestCase):
         self.assertEqual(plan["counts_before"]["demo_doctors_eligible"], 9)
         self.assertEqual(len(plan["planned"]["medicos"]), 21)
         self.assertEqual(len(plan["planned"]["clinicas"]), 6)
+        clinic_cnpjs = [clinic["cnpj"] for clinic in plan["planned"]["clinicas"]]
+        self.assertEqual(len(set(clinic_cnpjs)), 6)
+        self.assertTrue(all(cnpj.startswith("DEMO-CNPJ-CALLMED-") for cnpj in clinic_cnpjs))
         self.assertTrue(plan["planned"]["disponibilidades"])
         self.assertEqual(len(plan["planned"]["legacy_updates"]), 9)
         self.assertTrue(
