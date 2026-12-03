@@ -235,6 +235,31 @@ class MatchmakingModalityTests(unittest.TestCase):
         self.assertEqual(calls.get("agendamentos"), 1)
         self.assertEqual(calls.get("clinicas"), 1)
 
+    def test_date_and_hour_skip_professionals_without_the_requested_slot(self):
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+
+        def agenda(start, end):
+            return {
+                "duracaoConsultaMinutos": 30,
+                "horariosSemana": {
+                    str(day): [{"inicio": start, "fim": end}]
+                    for day in range(1, 8)
+                },
+            }
+
+        doctors = self.repo.collections["medicos"]
+        doctors[0]["agenda"] = agenda("09:00", "10:00")
+        doctors[1]["agenda"] = agenda("10:00", "11:00")
+        doctors[2]["agenda"] = agenda("10:00", "11:00")
+
+        ids = self._ids(
+            modality=PRESENCIAL,
+            date=tomorrow,
+            hour="09:00",
+        )
+
+        self.assertEqual(ids, {100})
+
     def test_empty_results_not_fabricated(self):
         res = self.mm.build_response(3, specialty="Cardiologia", modality="ONLINE", location="__no_such_place__", actor=None)
         self.assertEqual(res["recomendacoes"], [])
@@ -504,6 +529,17 @@ class SchedulingModalityTests(unittest.TestCase):
         self.assertTrue(av["horarios"])
         for slot in av["horarios"]:
             self.assertIsNone(slot.get("clinicaId"))
+
+    def test_availability_does_not_mutate_doctor_clinic_ids(self):
+        self._doctor([PRESENCIAL], clinic_ids=[10])
+        doctor = self.repo.collections["medicos"][0]
+        self.appts.get_availability(
+            5,
+            self.tomorrow,
+            modality="PRESENCIAL",
+            doctor_record=doctor,
+        )
+        self.assertEqual(doctor["clinicaIds"], [10])
 
 
 class DemoDatasetTests(unittest.TestCase):

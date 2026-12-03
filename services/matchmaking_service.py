@@ -516,10 +516,14 @@ class MatchmakingService:
             matching_slots = []
             availability_verified = False
             if availability_checked:
+                # Consulta a agenda completa do dia e aplica o horário como
+                # filtro local. Pedir ``hours=[hour]`` faria get_availability
+                # levantar 400 para qualquer profissional sem esse horário,
+                # abortando a busca inteira em vez de apenas descartá-lo.
                 availability = self.appointments.get_availability(
                     doctor.get("id"),
                     date,
-                    [hour] if hour else None,
+                    None,
                     modality=modality,
                     doctor_record=doctor,
                     appointment_records=appointment_records,
@@ -530,6 +534,11 @@ class MatchmakingService:
                     slot for slot in availability.get("horarios", [])
                     if slot.get("disponivel")
                 ]
+                if hour is not None:
+                    matching_slots = [
+                        slot for slot in matching_slots
+                        if slot.get("hora") == hour
+                    ]
                 if period and period not in ("", "sem_preferencia"):
                     matching_slots = [
                         slot for slot in matching_slots

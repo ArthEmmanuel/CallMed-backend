@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from scripts.seed_demo_professionals import (  # noqa: E402
     _eligible_demo_doctors,
     _record_id,
     _record_name,
+    _specialty_coverage,
 )
 from services.matchmaking_service import (  # noqa: E402
     MatchmakingService,
@@ -35,6 +37,8 @@ def _demo_group(doctor: dict[str, Any]) -> str:
     code = str(doctor.get("demoCode") or doctor.get("demo_code") or "").upper()
     if code.startswith("DEMO-CATALOG-LEGACY-MED-"):
         return "legado"
+    if code.startswith("DEMO-CATALOG-SPECIALTY-"):
+        return "cobertura_exclusiva"
     if code.startswith("DEMO-CATALOG-MED-"):
         return "seed_catalogo"
     return "outros"
@@ -84,6 +88,10 @@ def build_coverage_report(
     specialty_records: list[dict[str, Any]],
     doctor_records: list[dict[str, Any]],
     database_name: str,
+    availability_records: list[dict[str, Any]] | None = None,
+    clinic_records: list[dict[str, Any]] | None = None,
+    appointment_records: list[dict[str, Any]] | None = None,
+    today: date | None = None,
 ) -> dict[str, Any]:
     active_specialties = [
         item
@@ -129,6 +137,7 @@ def build_coverage_report(
                 "ambas": 0,
                 "legado": 0,
                 "seed_catalogo": 0,
+                "cobertura_exclusiva": 0,
                 "outros": 0,
                 "legado_presencial": 0,
                 "legado_online": 0,
@@ -153,7 +162,7 @@ def build_coverage_report(
             "ambas": 0,
             "sem_modalidade_persistida": 0,
         }
-        for group in ("legado", "seed_catalogo", "outros")
+        for group in ("legado", "seed_catalogo", "cobertura_exclusiva", "outros")
     }
     for doctor in demo_doctors:
         group = _demo_group(doctor)
@@ -208,6 +217,23 @@ def build_coverage_report(
         rows_by_name.values(),
         key=lambda item: (item["especialidade"].casefold(), str(item["id"])),
     )
+    strict_coverage = _specialty_coverage(
+        doctor_records,
+        specialty_records,
+        availability_records or [],
+        clinic_records or [],
+        appointment_records or [],
+        today,
+    )
+    strict_by_name = {
+        _normalize_match_text(item["especialidade"]): item
+        for item in strict_coverage["matriz"]
+    }
+    for row in rows:
+        strict_row = strict_by_name[_normalize_match_text(row["especialidade"])]
+        row["presencial_exclusivo"] = strict_row["presencial_exclusivo"]
+        row["online_exclusivo"] = strict_row["online_exclusivo"]
+        row["pares_com_ids_iguais"] = strict_row["pares_com_ids_iguais"]
     uncovered = [
         item["especialidade"] for item in rows if item["validos"] == 0
     ]
@@ -215,9 +241,7 @@ def build_coverage_report(
         item["especialidade"] for item in rows if item["presencial"] == 0
     ]
     missing_online = [item["especialidade"] for item in rows if item["online"] == 0]
-    needs_second = [
-        item["especialidade"] for item in rows if item["validos"] < 2
-    ]
+    needs_second = strict_coverage["precisam_segundo_profissional"]
 
     return {
         "database": database_name,
@@ -228,6 +252,9 @@ def build_coverage_report(
         "especialidades_com_ambas_modalidades": sum(
             item["presencial"] > 0 and item["online"] > 0 for item in rows
         ),
+        "especialidades_com_par_exclusivo": strict_coverage[
+            "especialidades_com_par_exclusivo"
+        ],
         "profissionais_demo_elegiveis": eligible_doctor_count,
         "profissionais_demo_sem_especialidade_ativa": doctors_without_active_specialty,
         "profissionais_sem_modalidade_persistida": doctors_without_persisted_modality,
@@ -236,9 +263,20 @@ def build_coverage_report(
         "sem_profissionais": uncovered,
         "sem_presencial": missing_in_person,
         "sem_online": missing_online,
+        "sem_presencial_exclusivo": strict_coverage[
+            "sem_presencial_exclusivo"
+        ],
+        "sem_online_exclusivo": strict_coverage["sem_online_exclusivo"],
+        "sem_par_exclusivo": strict_coverage["sem_par_exclusivo"],
+        "minimo_profissionais_necessario": strict_coverage[
+            "minimo_profissionais_necessario"
+        ],
+        "slots_exclusivos_faltantes": strict_coverage[
+            "slots_exclusivos_faltantes"
+        ],
         "precisam_segundo_profissional": needs_second,
         "matriz": rows,
-        "cobertura_completa": not uncovered,
+        "cobertura_completa": strict_coverage["cobertura_completa"],
     }
 
 
@@ -296,10 +334,85 @@ def run() -> tuple[dict[str, Any], int]:
                     "specialties": 1,
                     "modalidades": 1,
                     "modalidade": 1,
+                    "agenda": 1,
+                    "clinicaId": 1,
+                    "clinicaIds": 1,
+                    "clinicasIds": 1,
                 },
             )
         )
-        report = build_coverage_report(specialties, doctors, database_name)
+        clinics = list(
+            database["clinicas"].find(
+                {},
+                {
+                    "_id": 1,
+                    "id": 1,
+                    "nome": 1,
+                    "name": 1,
+                    "status": 1,
+                },
+            )
+        )
+        demo_ids = [_record_id(item) for item in _eligible_demo_doctors(doctors)]
+        doctor_filter = {
+            "$or": [
+                {"medicoId": {"$in": demo_ids}},
+                {"profissionalId": {"$in": demo_ids}},
+                {"doctorId": {"$in": demo_ids}},
+            ]
+        }
+        availabilities = list(
+            database["disponibilidades"].find(
+                doctor_filter,
+                {
+                    "_id": 1,
+                    "id": 1,
+                    "medicoId": 1,
+                    "profissionalId": 1,
+                    "doctorId": 1,
+                    "clinicaId": 1,
+                    "data": 1,
+                    "dia": 1,
+                    "horaInicial": 1,
+                    "horarioInicial": 1,
+                    "horaFinal": 1,
+                    "horarioFinal": 1,
+                    "modalidade": 1,
+                    "modalidades": 1,
+                    "status": 1,
+                    "situacao": 1,
+                },
+            )
+        )
+        appointments = list(
+            database["agendamentos"].find(
+                {
+                    "$or": [
+                        {"medicoId": {"$in": demo_ids}},
+                        {"medico_id": {"$in": demo_ids}},
+                    ]
+                },
+                {
+                    "_id": 1,
+                    "id": 1,
+                    "medicoId": 1,
+                    "medico_id": 1,
+                    "data": 1,
+                    "hora": 1,
+                    "horario": 1,
+                    "duracaoMinutos": 1,
+                    "status": 1,
+                },
+            )
+        )
+        report = build_coverage_report(
+            specialties,
+            doctors,
+            database_name,
+            availabilities,
+            clinics,
+            appointments,
+        )
         return report, 0 if report["cobertura_completa"] else 1
     finally:
         client.close()
@@ -323,14 +436,28 @@ def main(argv: list[str] | None = None) -> int:
             f"{report['especialidades_ativas']} | profissionais elegíveis: "
             f"{report['profissionais_demo_elegiveis']}"
         )
-        print("Especialidade | Presencial | Online | Ambas | Total")
+        print(
+            "Especialidade | Presencial | Online | Presencial exclusivo | "
+            "Online exclusivo | Total"
+        )
         for item in report["matriz"]:
             print(
                 f"{item['especialidade']} | {item['presencial']} | "
-                f"{item['online']} | {item['ambas']} | {item['validos']}"
+                f"{item['online']} | {item['presencial_exclusivo']} | "
+                f"{item['online_exclusivo']} | {item['validos']}"
             )
         if report["sem_profissionais"]:
             print("Sem profissionais: " + ", ".join(report["sem_profissionais"]))
+        if report["sem_presencial_exclusivo"]:
+            print(
+                "Sem presencial exclusivo: "
+                + ", ".join(report["sem_presencial_exclusivo"])
+            )
+        if report["sem_online_exclusivo"]:
+            print(
+                "Sem online exclusivo: "
+                + ", ".join(report["sem_online_exclusivo"])
+            )
         if report["precisam_segundo_profissional"]:
             print(
                 "Precisam de segundo profissional: "

@@ -1971,9 +1971,10 @@ class AppointmentService:
         else:
             return []
 
-        clinic_ids = doctor.get("clinicaIds") or doctor.get("clinicasIds") or []
-        if not isinstance(clinic_ids, list):
-            clinic_ids = [clinic_ids]
+        raw_clinic_ids = doctor.get("clinicaIds") or doctor.get("clinicasIds") or []
+        if not isinstance(raw_clinic_ids, list):
+            raw_clinic_ids = [raw_clinic_ids]
+        clinic_ids = list(raw_clinic_ids)
         if doctor.get("clinicaId") is not None:
             clinic_ids.append(doctor["clinicaId"])
         clinic_ids = list(dict.fromkeys(str(item) for item in clinic_ids if item is not None))

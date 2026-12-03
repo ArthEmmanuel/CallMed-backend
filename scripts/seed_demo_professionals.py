@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.config import load_config  # noqa: E402
 from pymongo import MongoClient  # noqa: E402
 from pymongo.errors import ConfigurationError, InvalidURI, PyMongoError  # noqa: E402
+from services.appointment_service import AppointmentService  # noqa: E402
 from services.demo_dataset import build_demo_dataset  # noqa: E402
 from services.helpers import deduplicate_demo_doctors, is_hidden_professional  # noqa: E402
 from services.matchmaking_service import (  # noqa: E402
@@ -36,14 +37,7 @@ from services.modality import (  # noqa: E402
 )
 
 DEMO_SCOPE = "callmed-professional-catalog-v1"
-TARGET_DOCTORS = 30
 TARGET_CLINICS = 6
-LEGACY_SPECIALTY_ALIASES = {
-    "Clínica Geral": "Clínica Médica",
-    "Ortopedia": "Ortopedia e Traumatologia",
-    "Ginecologia": "Ginecologia e Obstetrícia",
-    "Endocrinologia": "Endocrinologia e Metabologia",
-}
 COLLECTIONS = ("clinicas", "medicos", "disponibilidades")
 
 
@@ -66,12 +60,6 @@ def _is_demo(record: dict[str, Any]) -> bool:
         return True
     if record.get("demoCode") or record.get("demo_code"):
         return True
-    crm = str(record.get("crm") or "").strip().casefold()
-    email = str(record.get("email") or "").strip().casefold()
-    return crm.startswith("demo-") or email.endswith("@demo.callmed.test")
-
-
-def _is_legacy_demo(record: dict[str, Any]) -> bool:
     crm = str(record.get("crm") or "").strip().casefold()
     email = str(record.get("email") or "").strip().casefold()
     return crm.startswith("demo-") or email.endswith("@demo.callmed.test")
@@ -111,85 +99,17 @@ def _active_specialties(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
-def _specialty_index(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    by_name: dict[str, dict[str, Any]] = {}
-    for record in _active_specialties(records):
-        name = _specialty_name(record)
-        if name:
-            by_name.setdefault(_fold(name), record)
-    for alias, canonical_name in LEGACY_SPECIALTY_ALIASES.items():
-        canonical = by_name.get(_fold(canonical_name))
-        if canonical is not None:
-            by_name.setdefault(_fold(alias), canonical)
-    return by_name
-
-
-def _specialty_by_id(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    return {
-        str(item["id"]): item
-        for item in _active_specialties(records)
-        if item.get("id") is not None
-    }
-
-
-def _resolve_specialty_reference(
-    reference: Any,
-    specialty_index: dict[str, dict[str, Any]],
-    specialty_by_id: dict[str, dict[str, Any]],
-) -> dict[str, Any] | None:
-    if isinstance(reference, dict):
-        identifier = reference.get("id") or reference.get("_id")
-        label = (
-            reference.get("nome")
-            or reference.get("name")
-            or reference.get("especialidade")
-        )
-    else:
-        identifier = reference if str(reference) in specialty_by_id else None
-        label = reference if isinstance(reference, str) and identifier is None else None
-    record = specialty_by_id.get(str(identifier)) if identifier is not None else None
-    if record is None and isinstance(label, str):
-        record = specialty_index.get(_fold(label))
-    return record
-
-
-def _doctor_specialty_records(
-    doctor: dict[str, Any],
-    specialty_index: dict[str, dict[str, Any]],
-    specialty_by_id: dict[str, dict[str, Any]],
-) -> list[dict[str, Any]]:
-    references = []
-    for field in ("especialidade", "especialidades", "especialidadeIds", "specialties"):
-        value = doctor.get(field)
-        if isinstance(value, list):
-            references.extend(value)
-        elif value:
-            references.append(value)
-    result = []
-    seen = set()
-    for reference in references:
-        record = _resolve_specialty_reference(
-            reference, specialty_index, specialty_by_id
-        )
-        if record is None:
-            continue
-        key = _fold(_specialty_name(record))
-        if key and key not in seen:
-            seen.add(key)
-            result.append(record)
-    return result
-
-
 def _specialty_link_fields(
     specialty: dict[str, Any],
     existing: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     name = _specialty_name(specialty)
+    specialty_id = _record_id(specialty)
     fields = {
         "especialidade": name,
         "especialidades": [name],
-        "especialidadeIds": [specialty["id"]]
-        if specialty.get("id") is not None
+        "especialidadeIds": [str(specialty_id)]
+        if specialty_id is not None
         else [],
         "especialidadesAdicionais": [],
     }
@@ -296,60 +216,167 @@ def _source_doctor(
     return record
 
 
-def _source_availabilities(
-    source_records: list[dict[str, Any]],
-    seeded_doctors: list[dict[str, Any]],
-    clinic_ids: list[str],
-) -> list[dict[str, Any]]:
-    by_source_id = {
-        f"demo-med-{slot:03d}": doctor
-        for slot, doctor in (
-            (int(record["id"].rsplit("-", 1)[-1]), record)
-            for record in seeded_doctors
+def _coverage_identity(
+    specialty: dict[str, Any], modality: str
+) -> tuple[str, str]:
+    specialty_id = _record_id(specialty)
+    if specialty_id is None:
+        raise RuntimeError(
+            f"Especialidade ativa sem identificador estável: {_specialty_name(specialty)}"
         )
+    digest = hashlib.sha256(
+        f"{type(specialty_id).__name__}:{specialty_id}".encode("utf-8")
+    ).hexdigest()[:12].upper()
+    suffix = "PRESENCIAL" if modality == PRESENCIAL else "ONLINE"
+    return (
+        f"demo-catalog-specialty-{digest.lower()}-{suffix.lower()}",
+        f"DEMO-CATALOG-SPECIALTY-{digest}-{suffix}",
+    )
+
+
+def _coverage_agenda(slot: int, modality: str, clinic_id: Any) -> dict[str, Any]:
+    start = 8 * 60 + (slot % 8) * 30
+    schedule = {
+        str(day): [{"inicio": _clock(start), "fim": _clock(start + 4 * 60)}]
+        for day in range(1, 7)
     }
-    records = []
-    sequence = 0
-    doctor_modality_sequence: dict[tuple[str, str], int] = {}
-    for source in source_records:
-        doctor = by_source_id.get(str(source.get("medicoId")))
-        if doctor is None:
-            continue
-        sequence += 1
-        doctor_slot = int(doctor["id"].rsplit("-", 1)[-1])
-        doctor_key = str(doctor["id"])
-        modality = str(source.get("modalidade"))
-        sequence_key = (doctor_key, modality)
-        modality_slot = doctor_modality_sequence.get(sequence_key, 0)
-        doctor_modality_sequence[sequence_key] = modality_slot + 1
-        start = (
-            8 * 60
-            + ((doctor_slot - 1) % 16) * 30
-            + (180 if modality == ONLINE else 0)
-            + modality_slot * 60
-            + 30
+    return {
+        "porClinica": [
+            {
+                "clinicaId": clinic_id if modality == PRESENCIAL else None,
+                "modalidade": modality,
+                "duracaoConsultaMinutos": 30,
+                "fusoHorario": "America/Sao_Paulo",
+                "horariosSemana": schedule,
+                "bloqueios": [],
+            }
+        ]
+    }
+
+
+def _coverage_doctor(
+    source: dict[str, Any],
+    specialty: dict[str, Any],
+    modality: str,
+    clinic: dict[str, Any] | None,
+    slot: int,
+    existing_names: set[str],
+) -> dict[str, Any]:
+    doctor_id, code = _coverage_identity(specialty, modality)
+    specialty_name = _specialty_name(specialty)
+    specialty_id = _record_id(specialty)
+    clinic_id = _record_id(clinic) if clinic is not None else None
+    clinic_ids = (
+        [clinic_id]
+        if modality == PRESENCIAL and clinic_id is not None
+        else []
+    )
+    template = dict(source)
+    template["modalidades"] = [modality]
+    template["modalidade"] = [modality]
+    doctor = _source_doctor(
+        template,
+        slot,
+        specialty,
+        [str(identifier) for identifier in clinic_ids],
+        existing_names,
+    )
+    name = f"{_record_name(source)} — Perfil demonstrativo {code[-12:]}"
+    if _fold(name) in existing_names:
+        name = f"{name} {slot:03d}"
+    gender = source.get("generoProfissional")
+    if not isinstance(gender, str) or not gender.strip():
+        raise RuntimeError("O modelo demonstrativo não contém gênero explícito.")
+    modality_label = "presencial" if modality == PRESENCIAL else "online"
+    doctor.update(
+        {
+            "id": doctor_id,
+            "nome": name,
+            "name": name,
+            "email": f"{doctor_id}@demo.callmed.test",
+            "crm": f"DEMO-REG-{code.rsplit('-', 1)[-1]}-{slot:03d}",
+            "crmValidado": False,
+            "validacaoCrm": "nao_verificado",
+            "verificado": False,
+            "generoProfissional": gender,
+            "especialidade": specialty_name,
+            "especialidades": [specialty_name],
+            "especialidadeIds": [str(specialty_id)]
+            if specialty_id is not None
+            else [],
+            "especialidadesAdicionais": [],
+            "descricao": (
+                f"Perfil demonstrativo — dados fictícios. Atendimento "
+                f"exclusivamente {modality_label} em {specialty_name}."
+            ),
+            "biografia": (
+                f"Apresentação fictícia do perfil demonstrativo para "
+                f"{specialty_name}; atendimento {modality_label}."
+            ),
+            "formacao": [
+                "Informação fictícia de demonstração; nenhuma credencial verificada."
+            ],
+            "experiencia": "Perfil fictício de demonstração; não verificado.",
+            "modalidades": [modality],
+            "modalidade": [modality],
+            "clinicaId": clinic_id if clinic_ids else None,
+            "clinicaIds": clinic_ids,
+            "clinicasIds": clinic_ids,
+            "clinicaNome": _record_name(clinic) if clinic_ids and clinic else None,
+            "agenda": _coverage_agenda(slot, modality, clinic_id),
+            "demoCode": code,
+            "demo_code": code,
+            "demoScope": DEMO_SCOPE,
+            "isDemo": True,
+            "is_demo": True,
+            "origem": "demo",
+            "dataOrigin": "demo",
+            "perfilDemonstrativo": True,
+            "status": "ativo",
+            "publicavel": True,
+        }
+    )
+    if modality == PRESENCIAL and clinic_id is None:
+        raise RuntimeError(
+            f"Não foi possível vincular clínica demonstrativa a {specialty_name}."
         )
+    return doctor
+
+
+def _coverage_availabilities(
+    doctor: dict[str, Any], slot: int, today: date
+) -> list[dict[str, Any]]:
+    modality = doctor["modalidades"][0]
+    digest = hashlib.sha256(str(doctor["id"]).encode("utf-8")).hexdigest()[:12].upper()
+    records = []
+    for sequence in range(2):
+        appointment_day = today + timedelta(days=2 + ((slot + sequence * 7) % 20))
+        while appointment_day.isoweekday() == 7:
+            appointment_day += timedelta(days=1)
+        start = 8 * 60 + (slot % 8) * 30 + 30
         hour = _clock(start)
         end = _clock(start + 30)
-        clinic_id = None
-        if modality == PRESENCIAL:
-            linked = doctor.get("clinicaIds") or []
-            if linked:
-                clinic_id = linked[0]
-            elif clinic_ids:
-                clinic_id = clinic_ids[(doctor_slot - 1) % len(clinic_ids)]
-        code = f"DEMO-CATALOG-DISP-{doctor_slot:03d}-{sequence:03d}"
+        code = (
+            f"DEMO-CATALOG-SPECIALTY-DISP-{digest}-"
+            f"{'P' if modality == PRESENCIAL else 'O'}-{sequence + 1:02d}"
+        )
+        clinic_id = doctor.get("clinicaId") if modality == PRESENCIAL else None
         records.append(
             {
-                **source,
-                "id": f"demo-catalog-disp-{doctor_slot:03d}-{sequence:03d}",
+                "id": code.lower(),
                 "medicoId": doctor["id"],
                 "profissionalId": doctor["id"],
                 "clinicaId": clinic_id,
+                "data": appointment_day.isoformat(),
+                "dia": appointment_day.isoformat(),
                 "horaInicial": hour,
-                "horarioInicial": hour,
                 "horaFinal": end,
+                "horarioInicial": hour,
                 "horarioFinal": end,
+                "modalidade": modality,
+                "modalidades": [modality],
+                "status": "disponivel",
+                "situacao": "disponivel",
                 "isDemo": True,
                 "is_demo": True,
                 "origem": "demo",
@@ -362,26 +389,91 @@ def _source_availabilities(
     return records
 
 
-def _missing(value: Any) -> bool:
-    return value is None or value == "" or value == [] or value == {}
+def _availability_record_date(record: dict[str, Any]) -> date | None:
+    value = str(record.get("data") or record.get("dia") or "").strip()[:10]
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
 
 
-def _legacy_candidates(doctors: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    candidates = [
-        item
-        for item in doctors
-        if _is_legacy_demo(item)
-        and (
-            item.get("demoScope") in (None, "")
-            or (
-                item.get("demoScope") == DEMO_SCOPE
-                and str(item.get("demoCode") or "").startswith(
-                    "DEMO-CATALOG-LEGACY-MED-"
-                )
-            )
+def _has_future_mode_availability(
+    doctor: dict[str, Any],
+    modality: str,
+    availability_records: list[dict[str, Any]],
+    clinic_records: list[dict[str, Any]],
+    appointment_records: list[dict[str, Any]],
+    today: date,
+) -> bool:
+    doctor_id = _record_id(doctor)
+    if doctor_id is None:
+        return False
+    linked_ids = (
+        doctor.get("clinicaIds")
+        or doctor.get("clinicasIds")
+        or ([doctor.get("clinicaId")] if doctor.get("clinicaId") is not None else [])
+    )
+    if not isinstance(linked_ids, list):
+        linked_ids = [linked_ids]
+    clinic_ids = {str(value) for value in linked_ids if value is not None}
+    active_clinics = {
+        str(item["id"]): item
+        for item in clinic_records
+        if item.get("id") is not None and _is_active(item)
+    }
+    matching_dates = set()
+    for record in availability_records:
+        record_doctor_id = (
+            record.get("medicoId")
+            or record.get("profissionalId")
+            or record.get("doctorId")
         )
-    ]
-    return sorted(candidates, key=lambda item: str(_record_id(item)))
+        if str(record_doctor_id) != str(doctor_id):
+            continue
+        if normalize_modalities(
+            record.get("modalidades") or record.get("modalidade")
+        ) != [modality]:
+            continue
+        status = _fold(record.get("status") or record.get("situacao") or "disponivel")
+        if status not in {"disponivel", "available"}:
+            continue
+        record_date = _availability_record_date(record)
+        if record_date is None or record_date <= today:
+            continue
+        clinic_id = record.get("clinicaId")
+        if modality == PRESENCIAL:
+            if (
+                clinic_id is None
+                or str(clinic_id) not in clinic_ids
+                or str(clinic_id) not in active_clinics
+            ):
+                continue
+        elif clinic_id is not None:
+            continue
+        matching_dates.add(record_date.isoformat())
+    if not matching_dates:
+        return False
+    appointments = object.__new__(AppointmentService)
+    clinics_by_id = {
+        str(item["id"]): item
+        for item in clinic_records
+        if item.get("id") is not None
+    }
+    for appointment_date in sorted(matching_dates):
+        result = appointments.get_availability(
+            doctor_id,
+            appointment_date,
+            modality=modality,
+            doctor_record=doctor,
+            appointment_records=appointment_records,
+            clinics_by_id=clinics_by_id,
+        )
+        if result.get("verificada") and any(
+            item.get("disponivel") and item.get("modalidade") == modality
+            for item in result.get("horarios", [])
+        ):
+            return True
+    return False
 
 
 def _clock(minutes: int) -> str:
@@ -427,197 +519,6 @@ def _unique_agenda(
     return {"porClinica": entries}
 
 
-def _legacy_profile_updates(
-    doctors: list[dict[str, Any]],
-    clinic_records: list[dict[str, Any]],
-    specialty_assignments: dict[str, dict[str, Any]],
-    today: date,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    candidates = _legacy_candidates(doctors)
-    duplicates: dict[str, list[dict[str, Any]]] = {}
-    for doctor in candidates:
-        name = _fold(_record_name(doctor))
-        if name:
-            duplicates.setdefault(name, []).append(doctor)
-    duplicate_updates: dict[str, str] = {}
-    for group in duplicates.values():
-        if len(group) < 2:
-            continue
-        for ordinal, doctor in enumerate(group[1:], start=2):
-            duplicate_updates[str(_record_id(doctor))] = (
-                f"{_record_name(doctor)} (Perfil demonstrativo {ordinal})"
-            )
-
-    clinic_by_id = {
-        str(_record_id(item)): item for item in clinic_records if _record_id(item) is not None
-    }
-    profile_updates = []
-    availability_records = []
-    cities = ("Recife", "Olinda", "Paulista", "Jaboatão dos Guararapes", "Camaragibe", "São Lourenço da Mata")
-
-    for index, doctor in enumerate(candidates):
-        identifier = _record_id(doctor)
-        slot = index + 1
-        specialty_record = specialty_assignments.get(str(identifier))
-        canonical_specialty = (
-            _specialty_name(specialty_record)
-            if specialty_record
-            else str(doctor.get("especialidade") or "Especialidade demonstrativa")
-        )
-
-        current_modalities = normalize_modalities(
-            doctor.get("modalidades") or doctor.get("modalidade")
-        )
-        modalities = current_modalities or (
-            [PRESENCIAL],
-            [ONLINE],
-            [PRESENCIAL, ONLINE],
-        )[(slot - 1) % 3]
-        current_clinic_ids = doctor.get("clinicaIds") or doctor.get("clinicasIds") or []
-        if isinstance(current_clinic_ids, (str, int)):
-            current_clinic_ids = [current_clinic_ids]
-        clinic_id = doctor.get("clinicaId")
-        if clinic_id is None and current_clinic_ids:
-            clinic_id = current_clinic_ids[0]
-        if PRESENCIAL in modalities and clinic_id is None and clinic_records:
-            clinic_id = _record_id(clinic_records[(slot - 1) % len(clinic_records)])
-        linked_clinics = list(current_clinic_ids)
-        if PRESENCIAL in modalities and clinic_id is not None and not linked_clinics:
-            linked_clinics = [clinic_id]
-
-        city = cities[(slot - 1) % len(cities)]
-        updates: dict[str, Any] = {}
-        marker_fields = {
-            "isDemo": True,
-            "is_demo": True,
-            "origem": "demo",
-            "dataOrigin": "demo",
-            "perfilDemonstrativo": True,
-            "demoCode": f"DEMO-CATALOG-LEGACY-MED-{slot:03d}",
-            "demo_code": f"DEMO-CATALOG-LEGACY-MED-{slot:03d}",
-            "demoScope": DEMO_SCOPE,
-        }
-        for field, value in marker_fields.items():
-            if _missing(doctor.get(field)):
-                updates[field] = value
-        if specialty_record:
-            for field, value in _specialty_link_fields(
-                specialty_record, doctor
-            ).items():
-                if doctor.get(field) != value:
-                    updates[field] = value
-            if _fold(doctor.get("especialidade")) != _fold(canonical_specialty):
-                updates["descricao"] = (
-                    f"Perfil demonstrativo — dados fictícios. Atendimento em "
-                    f"{canonical_specialty} na região de {city}; apresentação "
-                    f"fictícia de catálogo, perfil {slot:02d}."
-                )
-                updates["biografia"] = (
-                    f"Biografia fictícia de demonstração para {canonical_specialty}."
-                )
-        if doctor.get("crmValidado") is not False:
-            updates["crmValidado"] = False
-        if doctor.get("verificado") is not False:
-            updates["verificado"] = False
-        if _fold(doctor.get("validacaoCrm")) != _fold("nao_verificado"):
-            updates["validacaoCrm"] = "nao_verificado"
-        display_name = duplicate_updates.get(str(identifier))
-        if display_name:
-            if _missing(doctor.get("nomeOriginalDemo")):
-                updates["nomeOriginalDemo"] = _record_name(doctor)
-            for field in ("nome", "name"):
-                if field in doctor:
-                    updates[field] = display_name
-            if "nome" not in doctor and "name" not in doctor:
-                updates["nome"] = display_name
-        elif _missing(doctor.get("name")) and _record_name(doctor):
-            updates["name"] = _record_name(doctor)
-        if _missing(doctor.get("descricao")):
-            updates["descricao"] = (
-                f"Perfil demonstrativo — dados fictícios. Atendimento em "
-                f"{canonical_specialty} na região de {city}; apresentação fictícia "
-                f"de catálogo, perfil {slot:02d}."
-            )
-        if _missing(doctor.get("biografia")):
-            updates["biografia"] = (
-                f"Biografia fictícia de demonstração para atendimento em {canonical_specialty}."
-            )
-        for field, value in (
-            ("modalidades", modalities),
-            ("modalidade", modalities),
-            ("cidade", city),
-            ("estado", "PE"),
-        ):
-            if _missing(doctor.get(field)):
-                updates[field] = value
-        if _missing(doctor.get("localizacao")):
-            updates["localizacao"] = f"Atendimento demonstrativo, {city}"
-        if _missing(doctor.get("clinicaId")) and clinic_id is not None:
-            updates["clinicaId"] = clinic_id
-        if _missing(doctor.get("clinicaIds")) and linked_clinics:
-            updates["clinicaIds"] = linked_clinics
-        if _missing(doctor.get("clinicasIds")) and linked_clinics:
-            updates["clinicasIds"] = linked_clinics
-        if _missing(doctor.get("clinicaNome")) and clinic_id is not None:
-            updates["clinicaNome"] = _record_name(clinic_by_id.get(str(clinic_id), {}))
-        if _missing(doctor.get("agenda")):
-            updates["agenda"] = _unique_agenda(slot, modalities, linked_clinics)
-        if _missing(doctor.get("publicavel")):
-            updates["publicavel"] = True
-        if updates:
-            profile_updates.append(
-                {
-                    "_id": doctor.get("_id"),
-                    "id": identifier,
-                    "demoCode": doctor.get("demoCode")
-                    or marker_fields["demoCode"],
-                    "fields": updates,
-                }
-            )
-
-        stable_key = hashlib.sha256(str(identifier).encode("utf-8")).hexdigest()[:12]
-        for sequence in range(2):
-            appointment_day = today + timedelta(days=2 + ((slot * 3 + sequence * 7) % 24))
-            for modality in modalities:
-                start = (
-                    8 * 60
-                    + ((slot - 1) % 16) * 30
-                    + (180 if modality == ONLINE else 0)
-                    + sequence * 60
-                    + 30
-                )
-                hour = _clock(start)
-                end = _clock(start + 30)
-                clinic_for_slot = clinic_id if modality == PRESENCIAL else None
-                code = f"DEMO-CATALOG-DISP-LEGACY-{stable_key}-{sequence:02d}-{modality[:1]}"
-                availability_records.append(
-                    {
-                        "id": code.lower().replace("demo-", "demo-", 1),
-                        "medicoId": identifier,
-                        "profissionalId": identifier,
-                        "clinicaId": clinic_for_slot,
-                        "data": appointment_day.isoformat(),
-                        "dia": appointment_day.isoformat(),
-                        "horaInicial": hour,
-                        "horaFinal": end,
-                        "horarioInicial": hour,
-                        "horarioFinal": end,
-                        "modalidade": modality,
-                        "modalidades": [modality],
-                        "status": "disponivel",
-                        "situacao": "disponivel",
-                        "isDemo": True,
-                        "is_demo": True,
-                        "origem": "demo",
-                        "dataOrigin": "demo",
-                        "demoCode": code,
-                        "demo_code": code,
-                        "demoScope": DEMO_SCOPE,
-                    }
-                )
-    return profile_updates, availability_records
-
-
 def _preflight_record(collection, record: dict[str, Any]) -> None:
     code = record["demoCode"]
     existing_code = collection.find_one({"demoCode": code})
@@ -629,61 +530,105 @@ def _preflight_record(collection, record: dict[str, Any]) -> None:
             raise RuntimeError(f"Conflito de identificador: {record['id']}")
 
 
-def _catalog_doctor_slot(doctor: dict[str, Any]) -> int:
-    code = str(doctor.get("demoCode") or doctor.get("demo_code") or "").upper()
-    match = re.fullmatch(r"DEMO-CATALOG-MED-(\d{3})", code)
-    if match is None:
-        raise RuntimeError("Perfil do catálogo demonstrativo sem código estável.")
-    return int(match.group(1))
-
-
 def _specialty_coverage(
     doctors: list[dict[str, Any]],
     specialty_records: list[dict[str, Any]],
+    availability_records: list[dict[str, Any]] | None = None,
+    clinic_records: list[dict[str, Any]] | None = None,
+    appointment_records: list[dict[str, Any]] | None = None,
+    today: date | None = None,
 ) -> dict[str, Any]:
     active = _active_specialties(specialty_records)
+    active_keys = [_normalize_match_text(_specialty_name(item)) for item in active]
+    if len(set(active_keys)) != len(active_keys):
+        raise RuntimeError("O catálogo possui nomes de especialidade ativos duplicados.")
+    active_ids = [_record_id(item) for item in active]
+    if any(value is None for value in active_ids) or len(
+        {str(value) for value in active_ids}
+    ) != len(active_ids):
+        raise RuntimeError(
+            "O catálogo possui identificadores ativos ausentes ou duplicados."
+        )
     by_name = {
         _normalize_match_text(_specialty_name(item)): item for item in active
     }
-    by_id = {
-        str(_record_id(item)): item
-        for item in active
-        if _record_id(item) is not None
-    }
+    by_id = {str(_record_id(item)): item for item in active}
     rows = {
-        _normalize_match_text(_specialty_name(item)): {
+        key: {
             "especialidade": _specialty_name(item),
             "validos": 0,
             "presencial": 0,
             "online": 0,
             "ambas": 0,
+            "presencial_exclusivo": 0,
+            "online_exclusivo": 0,
+            "_ids": set(),
+            "_presencial_ids": set(),
+            "_online_ids": set(),
         }
-        for item in active
+        for key, item in zip(active_keys, active)
     }
-    service = object.__new__(MatchmakingService)
-    eligible = 0
-    for doctor in doctors:
+    availabilities = availability_records or []
+    clinics = clinic_records or []
+    appointments = appointment_records or []
+    reference_date = today or date.today()
+    matchmaking = object.__new__(MatchmakingService)
+    eligible_ids = set()
+    multimodal_ids = set()
+
+    for doctor in _eligible_demo_doctors(doctors):
+        identifier = _record_id(doctor)
+        if identifier is None or not _record_name(doctor):
+            continue
         matches = MatchmakingService._doctor_specialties(
-            service, doctor, by_name, by_id
+            matchmaking, doctor, by_name, by_id
         )
-        matches = {
+        matched_keys = {
             _normalize_match_text(name)
             for name in matches
             if _normalize_match_text(name) in rows
         }
-        if not matches:
+        if not matched_keys:
             continue
-        eligible += 1
+        doctor_key = str(identifier)
+        eligible_ids.add(doctor_key)
         modalities = doctor_modalities(doctor)
-        for key in matches:
+        persisted_modalities = normalize_modalities(
+            doctor.get("modalidades") or doctor.get("modalidade")
+        )
+        exclusive = (
+            persisted_modalities[0]
+            if len(persisted_modalities) == 1
+            and modalities == persisted_modalities
+            else None
+        )
+        if PRESENCIAL in modalities and ONLINE in modalities:
+            multimodal_ids.add(doctor_key)
+        future_modes = {
+            mode: _has_future_mode_availability(
+                doctor,
+                mode,
+                availabilities,
+                clinics,
+                appointments,
+                reference_date,
+            )
+            for mode in modalities
+        }
+        for key in matched_keys:
             row = rows[key]
-            row["validos"] += 1
+            row["_ids"].add(doctor_key)
             if PRESENCIAL in modalities:
                 row["presencial"] += 1
             if ONLINE in modalities:
                 row["online"] += 1
             if PRESENCIAL in modalities and ONLINE in modalities:
                 row["ambas"] += 1
+            if exclusive == PRESENCIAL and future_modes.get(PRESENCIAL):
+                row["_presencial_ids"].add(doctor_key)
+            if exclusive == ONLINE and future_modes.get(ONLINE):
+                row["_online_ids"].add(doctor_key)
+
     matrix = sorted(
         rows.values(),
         key=lambda item: (
@@ -691,671 +636,340 @@ def _specialty_coverage(
             item["especialidade"],
         ),
     )
-    uncovered = [item["especialidade"] for item in matrix if item["validos"] == 0]
+    for row in matrix:
+        row["validos"] = len(row.pop("_ids"))
+        presencial_ids = row.pop("_presencial_ids")
+        online_ids = row.pop("_online_ids")
+        row["presencial_exclusivo"] = len(presencial_ids)
+        row["online_exclusivo"] = len(online_ids)
+        row["pares_com_ids_iguais"] = bool(presencial_ids & online_ids)
+    uncovered = [row["especialidade"] for row in matrix if row["validos"] == 0]
+    missing_presential = [
+        row["especialidade"]
+        for row in matrix
+        if row["presencial_exclusivo"] == 0
+    ]
+    missing_online = [
+        row["especialidade"]
+        for row in matrix
+        if row["online_exclusivo"] == 0
+    ]
+    incomplete = [
+        row["especialidade"]
+        for row in matrix
+        if row["presencial_exclusivo"] < 1
+        or row["online_exclusivo"] < 1
+        or row["pares_com_ids_iguais"]
+    ]
     return {
         "especialidades_ativas": len(active),
         "especialidades_com_profissionais": len(matrix) - len(uncovered),
         "especialidades_com_presencial": sum(
-            item["presencial"] > 0 for item in matrix
+            row["presencial"] > 0 for row in matrix
         ),
-        "especialidades_com_online": sum(item["online"] > 0 for item in matrix),
+        "especialidades_com_online": sum(row["online"] > 0 for row in matrix),
         "especialidades_com_ambas_modalidades": sum(
-            item["presencial"] > 0 and item["online"] > 0 for item in matrix
+            row["presencial"] > 0 and row["online"] > 0 for row in matrix
         ),
-        "profissionais_elegiveis": eligible,
+        "especialidades_com_par_exclusivo": len(matrix) - len(incomplete),
+        "profissionais_elegiveis": len(eligible_ids),
+        "profissionais_demonstrativos_multimodais": len(multimodal_ids),
+        "minimo_profissionais_necessario": 2 * len(active),
+        "slots_exclusivos_faltantes": sum(
+            max(0, 1 - row["presencial_exclusivo"])
+            + max(0, 1 - row["online_exclusivo"])
+            for row in matrix
+        ),
         "sem_profissionais": uncovered,
-        "precisam_segundo_profissional": [
-            item["especialidade"] for item in matrix if item["validos"] < 2
-        ],
+        "sem_presencial_exclusivo": missing_presential,
+        "sem_online_exclusivo": missing_online,
+        "sem_par_exclusivo": incomplete,
+        "precisam_segundo_profissional": incomplete,
         "sem_presencial": [
-            item["especialidade"] for item in matrix if item["presencial"] == 0
+            row["especialidade"] for row in matrix if row["presencial"] == 0
         ],
         "sem_online": [
-            item["especialidade"] for item in matrix if item["online"] == 0
+            row["especialidade"] for row in matrix if row["online"] == 0
         ],
         "matriz": matrix,
-    }
-
-
-def _build_specialty_assignments(
-    demo_doctors: list[dict[str, Any]],
-    specialty_records: list[dict[str, Any]],
-    source_doctors: list[dict[str, Any]],
-    new_slots: list[int],
-) -> dict[str, Any]:
-    active = _active_specialties(specialty_records)
-    if not active:
-        raise RuntimeError("O catálogo não possui especialidades ativas.")
-    active_keys = [_normalize_match_text(_specialty_name(item)) for item in active]
-    if len(set(active_keys)) != len(active_keys):
-        raise RuntimeError("O catálogo possui nomes de especialidade ativos duplicados.")
-
-    exact_by_name = {
-        _normalize_match_text(_specialty_name(item)): item for item in active
-    }
-    by_id = _specialty_by_id(active)
-    active_by_key = {
-        _normalize_match_text(_specialty_name(item)): item for item in active
-    }
-    legacy = _legacy_candidates(demo_doctors)
-    legacy_ids = {str(_record_id(item)) for item in legacy}
-    seed_owned = [
-        item
-        for item in demo_doctors
-        if item.get("demoScope") == DEMO_SCOPE
-        and str(item.get("demoCode") or item.get("demo_code") or "")
-        .upper()
-        .startswith("DEMO-CATALOG-MED-")
-    ]
-    seed_slots = [_catalog_doctor_slot(item) for item in seed_owned]
-    if len(seed_slots) != len(set(seed_slots)):
-        raise RuntimeError("Há códigos de médicos demonstrativos duplicados.")
-    seed_ids = {str(_record_id(item)) for item in seed_owned}
-    other = [
-        item
-        for item in demo_doctors
-        if str(_record_id(item)) not in legacy_ids
-        and str(_record_id(item)) not in seed_ids
-    ]
-
-    members: dict[str, list[dict[str, Any]]] = {
-        key: [] for key in active_keys
-    }
-    for doctor in other:
-        resolved = _doctor_specialty_records(doctor, exact_by_name, by_id)
-        if not resolved:
-            raise RuntimeError(
-                "Perfil demonstrativo fora do escopo da seed não possui "
-                "especialidade ativa reconhecida."
-            )
-        for record in resolved:
-            members[_normalize_match_text(_specialty_name(record))].append(doctor)
-
-    specialty_index = _specialty_index(active)
-    mutable_profiles = []
-    for index, doctor in enumerate(legacy):
-        persisted_modalities = normalize_modalities(
-            doctor.get("modalidades") or doctor.get("modalidade")
-        )
-        modalities = (
-            set(doctor_modalities(doctor))
-            if persisted_modalities
-            else set(
-                ([PRESENCIAL], [ONLINE], [PRESENCIAL, ONLINE])[index % 3]
-            )
-        )
-        mutable_profiles.append(
-            {
-                "kind": "legacy",
-                "record": doctor,
-                "slot": None,
-                "code": str(
-                    doctor.get("demoCode")
-                    or doctor.get("demo_code")
-                    or f"DEMO-CATALOG-LEGACY-MED-{index + 1:03d}"
-                ),
-                "identity": f"legacy:{_record_id(doctor)}",
-                "modalities": modalities,
-            }
-        )
-    for doctor in seed_owned:
-        mutable_profiles.append(
-            {
-                "kind": "catalog",
-                "record": doctor,
-                "slot": _catalog_doctor_slot(doctor),
-                "code": str(doctor.get("demoCode") or doctor.get("demo_code") or ""),
-                "identity": f"catalog:{_record_id(doctor)}",
-                "modalities": set(doctor_modalities(doctor)),
-            }
-        )
-
-    existing_seed_slots = set(seed_slots)
-    if existing_seed_slots.intersection(new_slots):
-        raise RuntimeError("Os identificadores planejados colidem com a seed existente.")
-    for slot in new_slots:
-        if slot < 1 or slot > len(source_doctors):
-            raise RuntimeError("Perfil-fonte demonstrativo inexistente.")
-        source = source_doctors[slot - 1]
-        mutable_profiles.append(
-            {
-                "kind": "new",
-                "record": None,
-                "slot": slot,
-                "code": f"DEMO-CATALOG-MED-{slot:03d}",
-                "identity": f"new:{slot}",
-                "modalities": set(doctor_modalities(source)),
-            }
-        )
-    if len({item["identity"] for item in mutable_profiles}) != len(mutable_profiles):
-        raise RuntimeError("Há identificadores de perfil demonstrativo duplicados.")
-
-    ordered_keys = sorted(
-        active_by_key,
-        key=lambda key: (key, _specialty_name(active_by_key[key])),
-    )
-    uncovered = [key for key in ordered_keys if not members[key]]
-    if len(uncovered) > len(mutable_profiles):
-        raise RuntimeError(
-            "A quantidade de perfis demonstrativos é insuficiente para "
-            "cobrir todas as especialidades ativas."
-        )
-
-    def profile_order(profile):
-        return (profile["code"].casefold(), profile["identity"])
-
-    by_modality = {
-        "both": sorted(
-            (
-                item
-                for item in mutable_profiles
-                if PRESENCIAL in item["modalities"] and ONLINE in item["modalities"]
-            ),
-            key=profile_order,
-        ),
-        "presencial": sorted(
-            (
-                item
-                for item in mutable_profiles
-                if item["modalities"] == {PRESENCIAL}
-            ),
-            key=profile_order,
-        ),
-        "online": sorted(
-            (
-                item
-                for item in mutable_profiles
-                if item["modalities"] == {ONLINE}
-            ),
-            key=profile_order,
-        ),
-    }
-    categorized = {
-        item["identity"]
-        for profiles in by_modality.values()
-        for item in profiles
-    }
-    if len(categorized) != len(mutable_profiles):
-        raise RuntimeError("Há perfil demonstrativo sem modalidade reconhecida.")
-
-    seed_assignments_by_id: dict[str, dict[str, Any]] = {}
-    seed_assignments_by_slot: dict[int, dict[str, Any]] = {}
-    legacy_assignments: dict[str, dict[str, Any]] = {}
-    profile_assignments: dict[str, str] = {}
-
-    def assign(profile, key):
-        specialty = active_by_key[key]
-        if profile["kind"] == "legacy":
-            legacy_assignments[str(_record_id(profile["record"]))] = specialty
-        elif profile["kind"] == "catalog":
-            seed_assignments_by_id[str(_record_id(profile["record"]))] = specialty
-        else:
-            seed_assignments_by_slot[profile["slot"]] = specialty
-        profile_assignments[profile["identity"]] = key
-        members[key].append(
-            profile["record"]
-            if profile["record"] is not None
-            else source_doctors[profile["slot"] - 1]
-        )
-
-    both_base_count = min(len(by_modality["both"]), len(uncovered))
-    for profile, key in zip(by_modality["both"][:both_base_count], uncovered):
-        assign(profile, key)
-    remaining_categories = uncovered[both_base_count:]
-    extra_count = len(mutable_profiles) - len(uncovered)
-    pair_count = min(
-        extra_count,
-        len(remaining_categories),
-        len(by_modality["presencial"]),
-        len(by_modality["online"]),
-    )
-    for index in range(pair_count):
-        category = remaining_categories[index]
-        assign(by_modality["presencial"][index], category)
-        assign(by_modality["online"][index], category)
-
-    base_categories = remaining_categories[pair_count:]
-    used_profiles = set(profile_assignments)
-    remaining_profiles = sorted(
-        (
-            item
-            for item in mutable_profiles
-            if item["identity"] not in used_profiles
-        ),
-        key=lambda item: (
-            0 if item["modalities"] == {PRESENCIAL} else
-            1 if item["modalities"] == {ONLINE} else 2,
-            *profile_order(item),
-        ),
-    )
-    for profile, key in zip(remaining_profiles, base_categories):
-        assign(profile, key)
-
-    used_profiles = set(profile_assignments)
-    extra_profiles = sorted(
-        (
-            item
-            for item in mutable_profiles
-            if item["identity"] not in used_profiles
-        ),
-        key=profile_order,
-    )
-    for profile in extra_profiles:
-        target_key = min(
-            ordered_keys,
-            key=lambda key: (
-                -len(
-                    {
-                        modality
-                        for member in members[key]
-                        for modality in doctor_modalities(member)
-                    }
-                    | profile["modalities"]
-                )
-                + len(
-                    {
-                        modality
-                        for member in members[key]
-                        for modality in doctor_modalities(member)
-                    }
-                ),
-                len(members[key]),
-                key,
-            ),
-        )
-        assign(profile, target_key)
-
-    if len(profile_assignments) != len(mutable_profiles):
-        raise RuntimeError("Nem todos os perfis demonstrativos foram distribuídos.")
-
-    moved_legacy = []
-    for doctor in legacy:
-        doctor_id = str(_record_id(doctor))
-        target = legacy_assignments[doctor_id]
-        current = _doctor_specialty_records(doctor, specialty_index, by_id)
-        current_key = (
-            _normalize_match_text(_specialty_name(current[0])) if current else None
-        )
-        target_key = _normalize_match_text(_specialty_name(target))
-        if current_key != target_key:
-            moved_legacy.append(
-                {
-                    "id": doctor_id,
-                    "demoCode": doctor.get("demoCode"),
-                    "from": _specialty_name(current[0]) if current else None,
-                    "to": _specialty_name(target),
-                }
-            )
-
-    return {
-        "active_specialties": active,
-        "legacy_by_id": legacy_assignments,
-        "seed_by_id": seed_assignments_by_id,
-        "seed_by_slot": seed_assignments_by_slot,
-        "moved_legacy": moved_legacy,
-        "seed_profile_count": len(seed_owned) + len(new_slots),
-        "profiles_with_both_modalities": sum(
-            len(item["modalities"]) == 2 for item in mutable_profiles
-        ),
-        "profiles_presential_only": sum(
-            item["modalities"] == {PRESENCIAL} for item in mutable_profiles
-        ),
-        "profiles_online_only": sum(
-            item["modalities"] == {ONLINE} for item in mutable_profiles
-        ),
+        "cobertura_completa": not incomplete,
     }
 
 
 def build_plan(database, today: date | None = None) -> dict[str, Any]:
-    source = build_demo_dataset(today)
+    reference_date = today or date.today()
+    source = build_demo_dataset(reference_date)
     existing_doctors = list(database["medicos"].find({}))
     existing_clinics = list(database["clinicas"].find({}))
-    existing_specialties = list(database["especialidades"].find({}))
+    specialties = _active_specialties(list(database["especialidades"].find({})))
+    if not specialties:
+        raise RuntimeError("O catálogo não possui especialidades ativas.")
 
-    active_demo_doctors = _eligible_demo_doctors(existing_doctors)
-    existing_demo_clinics = [
-        clinic
-        for clinic in existing_clinics
-        if _is_demo(clinic) and _is_active(clinic) and _record_id(clinic) is not None
+    demo_doctors = _eligible_demo_doctors(existing_doctors)
+    demo_ids = [_record_id(item) for item in demo_doctors]
+    related_doctors = {
+        "$or": [
+            {"medicoId": {"$in": demo_ids}},
+            {"profissionalId": {"$in": demo_ids}},
+            {"doctorId": {"$in": demo_ids}},
+        ]
+    }
+    availability = list(
+        database["disponibilidades"].find(
+            related_doctors,
+            {
+                "_id": 1,
+                "id": 1,
+                "medicoId": 1,
+                "profissionalId": 1,
+                "doctorId": 1,
+                "clinicaId": 1,
+                "data": 1,
+                "dia": 1,
+                "modalidade": 1,
+                "modalidades": 1,
+                "status": 1,
+                "situacao": 1,
+            },
+        )
+    )
+    appointments = list(
+        database["agendamentos"].find(
+            {
+                "$or": [
+                    {"medicoId": {"$in": demo_ids}},
+                    {"medico_id": {"$in": demo_ids}},
+                ]
+            },
+            {
+                "_id": 1,
+                "id": 1,
+                "medicoId": 1,
+                "medico_id": 1,
+                "data": 1,
+                "hora": 1,
+                "horario": 1,
+                "duracaoMinutos": 1,
+                "status": 1,
+            },
+        )
+    )
+    demo_clinics = [
+        item
+        for item in existing_clinics
+        if _is_demo(item) and _is_active(item) and _record_id(item) is not None
     ]
-    doctors_to_add = max(0, TARGET_DOCTORS - len(active_demo_doctors))
-    clinics_to_add = max(0, TARGET_CLINICS - len(existing_demo_clinics))
-    active_specialties = _active_specialties(existing_specialties)
-    specialty_names = [_specialty_name(item) for item in active_specialties]
-    new_slots = list(
-        range(len(active_demo_doctors) + 1, len(active_demo_doctors) + doctors_to_add + 1)
+    before = _specialty_coverage(
+        existing_doctors,
+        specialties,
+        availability,
+        existing_clinics,
+        appointments,
+        reference_date,
     )
-    specialty_assignments = _build_specialty_assignments(
-        active_demo_doctors,
-        active_specialties,
-        source["medicos"],
-        new_slots,
-    )
-
+    coverage_by_name = {
+        _normalize_match_text(item["especialidade"]): item
+        for item in before["matriz"]
+    }
+    missing_slots = [
+        (specialty, modality)
+        for specialty in specialties
+        for modality, field in (
+            (PRESENCIAL, "presencial_exclusivo"),
+            (ONLINE, "online_exclusivo"),
+        )
+        if coverage_by_name[_normalize_match_text(_specialty_name(specialty))][field] == 0
+    ]
+    needs_in_person = any(mode == PRESENCIAL for _, mode in missing_slots)
     clinic_sources = source["clinicas"]
-    clinics = []
-    for slot in range(len(existing_demo_clinics) + 1, len(existing_demo_clinics) + clinics_to_add + 1):
-        clinic_index = (slot - 1) % len(clinic_sources)
-        clinics.append(
-            _source_clinic(
-                clinic_sources[clinic_index],
-                slot,
-                specialty_names,
-            )
-        )
-
-    clinic_ids = [
-        str(_record_id(clinic))
-        for clinic in existing_demo_clinics
-    ] + [record["id"] for record in clinics]
-    legacy_updates, legacy_availabilities = _legacy_profile_updates(
-        active_demo_doctors,
-        [*existing_demo_clinics, *clinics],
-        specialty_assignments["legacy_by_id"],
-        today or date.today(),
+    clinics_to_add = (
+        max(0, TARGET_CLINICS - len(demo_clinics)) if needs_in_person else 0
     )
-    catalog_updates = []
-    for doctor in active_demo_doctors:
-        doctor_id = str(_record_id(doctor))
-        specialty = specialty_assignments["seed_by_id"].get(doctor_id)
-        if specialty is None:
-            continue
-        fields = _specialty_link_fields(specialty, doctor)
-        if _fold(doctor.get("especialidade")) != _fold(_specialty_name(specialty)):
-            slot = _catalog_doctor_slot(doctor)
-            fields.update(
-                {
-                    "descricao": (
-                        f"Perfil demonstrativo — dados fictícios. Atendimento de "
-                        f"demonstração em {_specialty_name(specialty)}, perfil {slot:02d}."
-                    ),
-                    "biografia": (
-                        f"Biografia fictícia do perfil demonstrativo {slot:02d}, "
-                        f"associado à especialidade {_specialty_name(specialty)}."
-                    ),
-                }
-            )
-        fields = {
-            field: value
-            for field, value in fields.items()
-            if doctor.get(field) != value
-        }
-        if fields:
-            catalog_updates.append(
-                {
-                    "_id": doctor.get("_id"),
-                    "id": _record_id(doctor),
-                    "demoCode": doctor.get("demoCode"),
-                    "fields": fields,
-                }
-            )
-
-    all_names = {_fold(_record_name(record)) for record in existing_doctors if _record_name(record)}
-    doctors = []
-    for slot in new_slots:
-        source_record = source["medicos"][slot - 1]
-        doctor = _source_doctor(
-            source_record,
+    clinic_names = [_specialty_name(item) for item in specialties]
+    clinics = [
+        _source_clinic(
+            clinic_sources[(slot - 1) % len(clinic_sources)],
             slot,
-            specialty_assignments["seed_by_slot"][slot],
-            clinic_ids,
-            all_names,
+            clinic_names,
         )
-        all_names.add(_fold(_record_name(doctor)))
-        doctors.append(doctor)
-
-    source_doctor_ids = {
-        f"demo-med-{slot:03d}"
-        for slot in range(len(active_demo_doctors) + 1, len(active_demo_doctors) + doctors_to_add + 1)
-    }
-    source_availabilities = [
-        item for item in source["disponibilidades"]
-        if str(item.get("medicoId")) in source_doctor_ids
-    ]
-    availabilities = _source_availabilities(source_availabilities, doctors, clinic_ids)
-    availabilities.extend(legacy_availabilities)
-
-    for collection_name, records in (
-        ("clinicas", clinics),
-        ("medicos", doctors),
-        ("disponibilidades", availabilities),
-    ):
-        for record in records:
-            _preflight_record(database[collection_name], record)
-    insert_counts = {
-        collection_name: sum(
-            1
-            for record in records
-            if database[collection_name].find_one(
-                {"demoCode": record["demoCode"]}
-            ) is None
-        )
-        for collection_name, records in (
-            ("clinicas", clinics),
-            ("medicos", doctors),
-            ("disponibilidades", availabilities),
-        )
-    }
-    for record in legacy_updates:
-        existing = database["medicos"].find_one({"_id": record["_id"]})
-        if (
-            existing is None
-            or not _is_legacy_demo(existing)
-            or existing.get("demoScope") not in (None, "", DEMO_SCOPE)
-        ):
-            raise RuntimeError("Perfil legado mudou de origem; seed cancelada.")
-        for field in ("demoCode", "id"):
-            value = record["fields"].get(field)
-            if value is not None:
-                conflict = database["medicos"].find_one({field: value})
-                if conflict is not None and str(conflict.get("_id")) != str(record["_id"]):
-                    raise RuntimeError(f"Conflito em campo de perfil legado: {field}")
-    for record in catalog_updates:
-        existing = database["medicos"].find_one({"_id": record["_id"]})
-        if (
-            existing is None
-            or existing.get("demoScope") != DEMO_SCOPE
-            or existing.get("demoCode") != record["demoCode"]
-        ):
-            raise RuntimeError("Perfil do catálogo mudou de origem; seed cancelada.")
-
-    projected_doctors = []
-    updates_by_object_id = {
-        str(item["_id"]): item["fields"]
-        for item in [*legacy_updates, *catalog_updates]
-    }
-    for existing in existing_doctors:
-        projected = dict(existing)
-        projected.update(updates_by_object_id.get(str(existing.get("_id")), {}))
-        projected_doctors.append(projected)
-    projected_doctors.extend(doctors)
-    projected_demo = _eligible_demo_doctors(projected_doctors)
-    coverage_before = _specialty_coverage(
-        active_demo_doctors, active_specialties
-    )
-    coverage_after = _specialty_coverage(projected_demo, active_specialties)
-    if coverage_after["sem_profissionais"]:
-        raise RuntimeError(
-            "A distribuição planejada deixa especialidades ativas sem profissional."
-        )
-    if coverage_after["profissionais_elegiveis"] != len(projected_demo):
-        raise RuntimeError(
-            "Há perfil demonstrativo que não será reconhecido pelo matchmaking."
-        )
-    projected_demo_names = [
-        _fold(_record_name(item)) for item in projected_demo if _record_name(item)
-    ]
-    if len(projected_demo_names) != len(set(projected_demo_names)):
-        raise RuntimeError("Nomes demonstrativos duplicados permanecem após o plano.")
-    incomplete = [
-        item
-        for item in projected_demo
-        if not (
-            _record_name(item)
-            and (item.get("especialidade") or item.get("especialidades"))
-            and (item.get("descricao") or item.get("biografia"))
-            and (item.get("modalidades") or item.get("modalidade"))
-            and item.get("cidade")
-            and item.get("estado")
-            and (item.get("agenda") or item.get("disponibilidades"))
+        for slot in range(
+            len(demo_clinics) + 1,
+            len(demo_clinics) + clinics_to_add + 1,
         )
     ]
-    if incomplete:
-        raise RuntimeError(
-            f"{len(incomplete)} perfil(is) demonstrativo(s) continuariam incompletos."
-        )
-    clinic_ids_all = {
-        str(_record_id(item))
-        for item in [*existing_clinics, *clinics]
-        if _record_id(item) is not None
-    }
-    doctor_ids_all = {
-        str(_record_id(item))
-        for item in [*existing_doctors, *doctors]
-        if _record_id(item) is not None
-    }
-    broken_doctor_clinics = sum(
-        1
-        for doctor in projected_demo
-        for clinic_id in (
-            doctor.get("clinicaIds")
-            or doctor.get("clinicasIds")
-            or ([doctor["clinicaId"]] if doctor.get("clinicaId") is not None else [])
-        )
-        if str(clinic_id) not in clinic_ids_all
-    )
-    broken_availability_links = sum(
-        1
-        for item in availabilities
-        if str(item.get("medicoId")) not in doctor_ids_all
-        or (
-            item.get("clinicaId") is not None
-            and str(item.get("clinicaId")) not in clinic_ids_all
-        )
-    )
-    if broken_doctor_clinics or broken_availability_links:
-        raise RuntimeError("O plano contém relacionamentos de clínica/profissional inválidos.")
+    available_demo_clinics = [*demo_clinics, *clinics]
+    if needs_in_person and not available_demo_clinics:
+        raise RuntimeError("Não foi possível preparar clínicas demonstrativas.")
+    if any(_record_id(item) is None for item in available_demo_clinics):
+        raise RuntimeError("Clínica demonstrativa sem identificador.")
 
-    all_active_doctors = [
-        item
-        for item in deduplicate_demo_doctors(existing_doctors)
-        if _is_active(item)
-    ]
-    existing_ids = [
-        str(_record_id(item))
+    source_doctors = source["medicos"]
+    if missing_slots and not source_doctors:
+        raise RuntimeError("A seed não contém modelos demonstrativos de médicos.")
+    existing_names = {
+        _fold(_record_name(item))
         for item in existing_doctors
-        if _record_id(item) is not None
-    ]
-    duplicate_ids = len(existing_ids) - len(set(existing_ids))
-    existing_names = [_fold(_record_name(item)) for item in active_demo_doctors if _record_name(item)]
-    duplicate_demo_names = len(existing_names) - len(set(existing_names))
-    existing_user_ids = {
-        str(value) for value in database["usuarios"].distinct("id")
+        if _record_name(item)
     }
-    linked_demo_doctors = [
-        doctor
-        for doctor in active_demo_doctors
-        if doctor.get("usuarioId") is not None
-    ]
-    valid_user_links = sum(
-        1
-        for doctor in linked_demo_doctors
-        if str(doctor.get("usuarioId")) in existing_user_ids
-    )
-    profile_fields = {
-        "name": lambda item: bool(_record_name(item)),
-        "specialty": lambda item: bool(item.get("especialidade") or item.get("especialidades")),
-        "description": lambda item: bool(item.get("descricao") or item.get("biografia")),
-        "modality": lambda item: bool(item.get("modalidades") or item.get("modalidade")),
-        "location": lambda item: bool(item.get("cidade") and item.get("estado")),
-        "agenda": lambda item: bool(item.get("agenda") or item.get("disponibilidades")),
-        "clinic_link": lambda item: bool(item.get("clinicaId") or item.get("clinicaIds")),
-    }
-    field_counts = {
-        field: sum(1 for doctor in active_demo_doctors if check(doctor))
-        for field, check in profile_fields.items()
-    }
-    complete_existing = sum(
-        1
-        for doctor in active_demo_doctors
-        if all(
-            check(doctor)
-            for field, check in profile_fields.items()
-            if field != "clinic_link"
+    new_doctors = []
+    new_availability = []
+    slot = len(demo_doctors) + 1
+    for specialty, modality in missing_slots:
+        doctor_id, code = _coverage_identity(specialty, modality)
+        if (
+            database["medicos"].find_one({"id": doctor_id}) is not None
+            or database["medicos"].find_one({"demoCode": code}) is not None
+        ):
+            raise RuntimeError(
+                "Conflito de identidade demonstrativa; nenhum registro foi alterado."
+            )
+        clinic = (
+            available_demo_clinics[(slot - 1) % len(available_demo_clinics)]
+            if modality == PRESENCIAL
+            else None
         )
-    )
+        doctor = _coverage_doctor(
+            source_doctors[(slot - 1) % len(source_doctors)],
+            specialty,
+            modality,
+            clinic,
+            slot,
+            existing_names,
+        )
+        doctor.update(
+            {
+                "id": doctor_id,
+                "demoCode": code,
+                "demo_code": code,
+                "email": f"{doctor_id}@demo.callmed.test",
+                "crm": f"DEMO-REG-{code.rsplit('-', 1)[-1]}-{slot:03d}",
+            }
+        )
+        if doctor.get("usuarioId") is not None or doctor.get("userId") is not None:
+            raise RuntimeError("Perfil demonstrativo não pode criar conta de acesso.")
+        if doctor_modalities(doctor) != [modality]:
+            raise RuntimeError("O perfil planejado não possui modalidade exclusiva.")
+        name_key = _fold(_record_name(doctor))
+        if name_key in existing_names:
+            raise RuntimeError("A seed gerou nomes demonstrativos duplicados.")
+        existing_names.add(name_key)
+        new_doctors.append(doctor)
+        new_availability.extend(
+            _coverage_availabilities(doctor, slot, reference_date)
+        )
+        slot += 1
 
+    collections_and_records = (
+        ("clinicas", clinics),
+        ("medicos", new_doctors),
+        ("disponibilidades", new_availability),
+    )
+    for collection_name, records in collections_and_records:
+        collection = database[collection_name]
+        for record in records:
+            _preflight_record(collection, record)
+            if (
+                collection.find_one({"demoCode": record["demoCode"]}) is not None
+                or collection.find_one({"id": record["id"]}) is not None
+            ):
+                raise RuntimeError(
+                    "Conflito com registro existente; seed somente aditiva cancelada."
+                )
+
+    after = _specialty_coverage(
+        [*existing_doctors, *new_doctors],
+        specialties,
+        [*availability, *new_availability],
+        [*existing_clinics, *clinics],
+        appointments,
+        reference_date,
+    )
+    if not after["cobertura_completa"]:
+        raise RuntimeError(
+            "O plano não completa os dois perfis exclusivos e disponíveis "
+            "em todas as especialidades ativas."
+        )
+    if len(new_doctors) != before["slots_exclusivos_faltantes"]:
+        raise RuntimeError("A quantidade planejada diverge dos slots faltantes.")
+
+    inserts = {
+        name: len(records)
+        for name, records in collections_and_records
+    }
     return {
         "database": database.name,
         "counts_before": {
             "doctors_total": len(existing_doctors),
-            "doctors_active": len(all_active_doctors),
-            "demo_doctors_active": len(active_demo_doctors),
-            "demo_doctors_eligible": coverage_before["profissionais_elegiveis"],
+            "doctors_active": sum(_is_active(item) for item in existing_doctors),
+            "demo_doctors_active": len(demo_doctors),
+            "demo_doctors_eligible": before["profissionais_elegiveis"],
             "clinics_total": len(existing_clinics),
-            "demo_clinics_active": len(existing_demo_clinics),
-            "specialties_total": len(existing_specialties),
-            "specialties_active": len(active_specialties),
+            "demo_clinics_active": len(demo_clinics),
+            "specialties_total": database["especialidades"].count_documents({}),
+            "specialties_active": len(specialties),
             "availability_total": database["disponibilidades"].count_documents({}),
-            "demo_doctors_complete_core": complete_existing,
-            "duplicate_doctor_ids": duplicate_ids,
-            "duplicate_demo_doctor_names": duplicate_demo_names,
-            "demo_doctor_fields_present": field_counts,
-            "demo_doctor_user_links": {
-                "linked": len(linked_demo_doctors),
-                "valid": valid_user_links,
-                "broken": len(linked_demo_doctors) - valid_user_links,
-            },
+            "demo_doctors_complete_core": sum(
+                bool(
+                    _record_name(item)
+                    and (item.get("especialidade") or item.get("especialidades"))
+                    and (item.get("descricao") or item.get("biografia"))
+                    and (item.get("modalidades") or item.get("modalidade"))
+                    and item.get("cidade")
+                    and item.get("estado")
+                    and (item.get("agenda") or item.get("disponibilidades"))
+                )
+                for item in demo_doctors
+            ),
+            "duplicate_doctor_ids": len(existing_doctors)
+            - len({_record_id(item) for item in existing_doctors}),
+            "duplicate_demo_doctor_names": len(demo_doctors)
+            - len({_fold(_record_name(item)) for item in demo_doctors}),
+            "demo_doctor_fields_present": {},
+            "demo_doctor_user_links": {"linked": 0, "valid": 0, "broken": 0},
             "demo_doctors_marked_crm_validated": sum(
-                1
-                for doctor in active_demo_doctors
-                if doctor.get("crmValidado") is True
-                or _fold(doctor.get("validacaoCrm")) == _fold("validado")
+                item.get("crmValidado") is True
+                or _fold(item.get("validacaoCrm")) == "validado"
+                for item in demo_doctors
             ),
         },
         "target": {
-            "demo_doctors": TARGET_DOCTORS,
+            "demo_doctors": 2 * len(specialties),
+            "minimum_exclusive_profiles": 2 * len(specialties),
             "demo_clinics": TARGET_CLINICS,
-            "specialties_reused": len(active_specialties),
+            "specialties_reused": len(specialties),
             "specialties_used_by_new_doctors": len(
-                {item.get("especialidade") for item in doctors}
+                {item["especialidade"] for item in new_doctors}
             ),
         },
-        "coverage_before": coverage_before,
-        "coverage_after": coverage_after,
+        "coverage_before": before,
+        "coverage_after": after,
         "specialty_assignments": {
-            "moved_legacy": specialty_assignments["moved_legacy"],
-            "catalog_profiles_to_update": [
+            "missing_exclusive_slots": [
                 {
-                    "id": str(item["id"]),
-                    "demoCode": item["demoCode"],
-                    "to": item["fields"].get("especialidade"),
+                    "especialidade": item["especialidade"],
+                    "presencial": max(0, 1 - item["presencial_exclusivo"]),
+                    "online": max(0, 1 - item["online_exclusivo"]),
                 }
-                for item in catalog_updates
-            ],
-            "legacy_profiles_to_update": [
-                {
-                    "id": str(item["id"]),
-                    "demoCode": item["fields"].get("demoCode"),
-                    "to": item["fields"].get("especialidade"),
-                }
-                for item in legacy_updates
-                if item["fields"].get("especialidade")
-            ],
+                for item in before["matriz"]
+                if item["presencial_exclusivo"] == 0
+                or item["online_exclusivo"] == 0
+            ]
         },
         "planned": {
-            "medicos": doctors,
+            "medicos": new_doctors,
             "clinicas": clinics,
-            "disponibilidades": availabilities,
-            "legacy_updates": legacy_updates,
-            "catalog_updates": catalog_updates,
-            "legacy_availabilities": legacy_availabilities,
-            "inserts": insert_counts,
+            "disponibilidades": new_availability,
+            "legacy_updates": [],
+            "catalog_updates": [],
+            "legacy_availabilities": [],
+            "inserts": inserts,
         },
     }
 
 
 def apply_plan(database, plan: dict[str, Any]) -> dict[str, int]:
+    if plan["planned"]["legacy_updates"] or plan["planned"]["catalog_updates"]:
+        raise RuntimeError("A seed estrita não modifica perfis existentes.")
     inserted_or_updated = {
         f"{name}_{operation}": 0
         for name in COLLECTIONS
@@ -1367,47 +981,19 @@ def apply_plan(database, plan: dict[str, Any]) -> dict[str, int]:
         collection = database[collection_name]
         for record in plan["planned"][collection_name]:
             _preflight_record(collection, record)
-            existing = collection.find_one({"demoCode": record["demoCode"]})
+            if (
+                collection.find_one({"demoCode": record["demoCode"]}) is not None
+                or collection.find_one({"id": record["id"]}) is not None
+            ):
+                raise RuntimeError(
+                    "Registro surgiu após o plano; substituição não permitida."
+                )
+    for collection_name in ("clinicas", "medicos", "disponibilidades"):
+        collection = database[collection_name]
+        for record in plan["planned"][collection_name]:
             document = {key: value for key, value in record.items() if key != "_id"}
-            if existing is None:
-                collection.insert_one(document)
-                inserted_or_updated[f"{collection_name}_inserted"] += 1
-            else:
-                collection.replace_one({"_id": existing["_id"]}, document)
-                inserted_or_updated[f"{collection_name}_updated"] += 1
-    doctors = database["medicos"]
-    for record in plan["planned"]["legacy_updates"]:
-        existing = doctors.find_one({"_id": record["_id"]})
-        if (
-            existing is None
-            or not _is_legacy_demo(existing)
-            or existing.get("demoScope") not in (None, "", DEMO_SCOPE)
-        ):
-            raise RuntimeError("Perfil legado mudou de origem; atualização cancelada.")
-        doctors.update_one(
-            {"_id": record["_id"]},
-            {"$set": record["fields"]},
-        )
-        inserted_or_updated["legacy_profiles"] += 1
-    for record in plan["planned"]["catalog_updates"]:
-        existing = doctors.find_one({"_id": record["_id"]})
-        if (
-            existing is None
-            or existing.get("demoScope") != DEMO_SCOPE
-            or existing.get("demoCode") != record["demoCode"]
-        ):
-            raise RuntimeError("Perfil do catálogo mudou de origem; atualização cancelada.")
-        result = doctors.update_one(
-            {
-                "_id": record["_id"],
-                "demoScope": DEMO_SCOPE,
-                "demoCode": record["demoCode"],
-            },
-            {"$set": record["fields"]},
-        )
-        if result.matched_count != 1:
-            raise RuntimeError("Perfil do catálogo não foi atualizado.")
-        inserted_or_updated["catalog_profiles"] += 1
+            collection.insert_one(document)
+            inserted_or_updated[f"{collection_name}_inserted"] += 1
     return inserted_or_updated
 
 

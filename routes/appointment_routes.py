@@ -48,13 +48,13 @@ def create_appointment_blueprint(controller):
         methods=["GET", "POST"],
     )
     blueprint.add_url_rule(
-        "/api/agendamentos/<int:appointment_id>",
+        "/api/agendamentos/<string:appointment_id>",
         "appointment_by_id",
         token_required(controller.appointment_by_id),
         methods=["GET", "PUT", "DELETE"],
     )
     blueprint.add_url_rule(
-        "/api/agendamentos/<int:appointment_id>/reagendar",
+        "/api/agendamentos/<string:appointment_id>/reagendar",
         "reschedule_appointment",
         token_required(controller.reschedule_appointment),
         methods=["POST"],
@@ -66,7 +66,7 @@ def create_appointment_blueprint(controller):
         methods=["GET", "POST"],
     )
     blueprint.add_url_rule(
-        "/api/agenda/<int:appointment_id>",
+        "/api/agenda/<string:appointment_id>",
         "delete_appointment",
         token_required(controller.delete_appointment),
         methods=["DELETE"],
