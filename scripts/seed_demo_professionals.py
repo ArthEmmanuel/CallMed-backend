@@ -858,7 +858,9 @@ def _summary(plan: dict[str, Any], writes: dict[str, int] | None = None) -> dict
             "availabilities_to_insert": planned["inserts"]["disponibilidades"],
             "legacy_profiles_to_enrich": len(planned["legacy_updates"]),
             "legacy_profile_codes": [
-                item["fields"]["demoCode"] for item in planned["legacy_updates"]
+                item["fields"]["demoCode"]
+                for item in planned["legacy_updates"]
+                if item["fields"].get("demoCode")
             ],
             "legacy_fields_to_add": sorted(
                 {

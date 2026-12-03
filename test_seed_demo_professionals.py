@@ -7,6 +7,7 @@ from datetime import date
 from scripts.seed_demo_professionals import (
     DEMO_SCOPE,
     _eligible_demo_doctors,
+    _summary,
     _specialty_index,
     apply_plan,
     build_plan,
@@ -278,6 +279,8 @@ class DemoProfessionalSeedTests(unittest.TestCase):
         second = build_plan(db, today=date(2026, 1, 1))
         self.assertEqual(len(second["planned"]["medicos"]), 0)
         self.assertEqual(len(second["planned"]["clinicas"]), 0)
+        second_summary = _summary(second)
+        self.assertEqual(second_summary["planned"]["doctors_to_insert"], 0)
         self.assertEqual(second["counts_before"]["demo_doctors_eligible"], 30)
         self.assertEqual(second["counts_before"]["demo_doctors_complete_core"], 30)
         self.assertEqual(second["counts_before"]["duplicate_demo_doctor_names"], 0)
